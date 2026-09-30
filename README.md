@@ -94,3 +94,23 @@ sudo apt install intel-opencl-icd libze-intel-gpu1   # runtime OpenCL / Level Ze
 sudo usermod -aG render $USER                          # cerrar sesión y volver a entrar
 python3 -c "import openvino as ov; print(ov.Core().available_devices)"   # debe listar GPU
 ```
+
+## Resultados iniciales (i7-1165G7, 4 núcleos, solo CPU, 2026-09-30)
+
+Qwen2.5-Coder 7B, prompt corto (~45 tokens), 100 tokens máx., en caliente:
+
+| Servidor | Formato | Generación | Prompt | Carga en frío |
+|---|---|---|---|---|
+| Ollama 0.32.5 | GGUF Q4_K_M (4.7 GB) | **6.4 tok/s** | 34 tok/s (248 con caché de prefijo) | 3.7 s |
+| ov-serve | OpenVINO IR int4 (4.2 GB) | 5.6 tok/s | 189 tok/s | 8.7 s |
+| ov-serve | mismo GGUF de Ollama | 3.5 tok/s | 54 tok/s | 44 s (conversión) |
+
+Qwen2.5 1.5B int4 IR en ov-serve: ~27 tok/s de generación, ~300 tok/s de prompt.
+
+Conclusiones:
+- En CPU pura, OpenVINO IR int4 queda cerca de Ollama (~12 % menos en generación) y muy por encima en
+  procesamiento de prompt en frío. La primera inferencia tras cargar es lenta (compilación): conviene un warm-up.
+- Cargar GGUF de Ollama funciona pero no es competitivo (conversión lenta, pesos descuantizados).
+  Para reemplazar Ollama hay que usar modelos IR.
+- La ventaja real de OpenVINO debería estar en la **iGPU Iris Xe / NPU**, que Ollama no aprovecha en Intel.
+  Pendiente de medir cuando se instale el runtime GPU.
