@@ -136,3 +136,22 @@ Conclusiones:
 - Cargar GGUF de Ollama en OpenVINO funciona pero es lento (conversión de ~44 s, generación 3.5 tok/s).
   Para reemplazar Ollama hay que usar modelos IR.
 - La primera inferencia tras cargar es lenta (compilación): conviene un warm-up al cargar.
+
+## Equivalencias de los modelos de Ollama
+
+Los modelos IR se guardan en `models/` con **el mismo nombre que en Ollama** (p. ej. `models/qwen2.5-coder:14b/`).
+Así un cliente puede comparar ambos servidores cambiando solo el puerto. En ov-serve el IR tiene prioridad sobre el
+GGUF del mismo nombre.
+
+| Ollama | Arquitectura | Equivalente OpenVINO | Estado |
+|---|---|---|---|
+| `qwen2.5-coder:7b` | qwen2 | `OpenVINO/Qwen2.5-Coder-7B-Instruct-int4-ov` | ✅ descargado |
+| `qwen2.5-coder:14b` | qwen2 | `OpenVINO/Qwen2.5-Coder-14B-Instruct-int4-ov` (8.5 GB) | ✅ descargado |
+| `qwen3-coder:30b` | qwen3moe 30B-A3B | `OpenVINO/Qwen3-Coder-30B-A3B-Instruct-int4-ov` (16.3 GB) | ✅ descargado |
+| `qwen2.5-coder:1.5b-base` | qwen2 (base, FIM) | no hay IR oficial del *base* → convertir `Qwen/Qwen2.5-Coder-1.5B` | pendiente (optimum-intel) |
+| `llama3.1:8b` | llama | no hay IR oficial → convertir `meta-llama/Llama-3.1-8B-Instruct` | pendiente (optimum-intel + swap) |
+| `ornith:9b` | qwen35 (Ornith‑1.0‑9B) | no hay IR → convertir `ornith-ai/Ornith-1.0-9B` | pendiente (optimum-intel + swap) |
+| `qwen3.6:latest` | qwen35moe 35B-A3B, visión | `OpenVINO/Qwen3.6-35B-A3B-int4-ov` (19.4 GB) | pendiente: requiere `VLMPipeline` |
+| `batiai/gemma4-e4b:q4` | gemma4 E4B, visión | `OpenVINO/gemma-4-E4B-it-int4-ov` (6.5 GB) | pendiente: requiere `VLMPipeline` |
+| `gemma4:12b` | gemma4 12B, visión/audio | sin IR oficial; convertir necesita >24 GB de RAM | no viable sin swap |
+| `nomic-embed-text` | nomic-bert (embeddings) | convertir `nomic-ai/nomic-embed-text-v1.5` | pendiente: requiere `/api/embed` |
