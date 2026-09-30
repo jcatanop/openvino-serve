@@ -6,13 +6,14 @@
 #include <random>
 
 #include "util.hpp"
+#include "version.hpp"
 
 using json = nlohmann::json;
 namespace fs = std::filesystem;
 
 namespace ovs {
 
-static constexpr const char* kVersion = "0.1.0-openvino";
+static constexpr const char* kVersion = OVS_VERSION;
 
 namespace {
 

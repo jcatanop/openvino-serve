@@ -51,7 +51,15 @@ scripts/fetch_openvino_genai.sh     # descarga OpenVINO GenAI 2026.4 en third_pa
 cmake -S . -B build
 cmake --build build -j
 ./build/ov-serve --help
+./build/ov-serve --version     # ov-serve 0.1.0 (commit abc1234)
 ```
+
+### Versionado
+
+- La versión vive solo en `project(openvino_serve VERSION x.y.z)` de `CMakeLists.txt`; cada build genera
+  `build/generated/version.hpp` con esa versión y el commit de git (sufijo `-dirty` si hay cambios sin commit).
+- La muestran el banner de arranque, `--version` y `GET /api/version`.
+- Cada versión tiene su tag de git (`v0.1.0`) y su entrada en `CHANGELOG.md`.
 
 El binario lleva RPATH al paquete de `third_party/`, no hace falta `setupvars.sh`.
 

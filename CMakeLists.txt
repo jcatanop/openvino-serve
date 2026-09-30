@@ -21,9 +21,11 @@ set(HTTPLIB_USE_ZLIB_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
 set(HTTPLIB_USE_BROTLI_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
 set(HTTPLIB_USE_ZSTD_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(httplib
-  URL https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.26.0.tar.gz)
+  URL https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.26.0.tar.gz
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_Declare(json
-  URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz)
+  URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(httplib json)
 
 add_executable(ov-serve
@@ -31,7 +33,18 @@ add_executable(ov-serve
   src/model_registry.cpp
   src/engine.cpp
   src/api.cpp
-  src/util.cpp)
+  src/util.cpp
+  src/banner.cpp)
+
+# Version: la fuente unica es project(VERSION ...). El commit de git se actualiza en cada build.
+set(OVS_VERSION_HPP "${CMAKE_BINARY_DIR}/generated/version.hpp")
+add_custom_target(ovs_version
+  COMMAND ${CMAKE_COMMAND} -DOVS_VERSION=${PROJECT_VERSION} -DSRC=${CMAKE_SOURCE_DIR}
+          -DOUT=${OVS_VERSION_HPP} -P ${CMAKE_SOURCE_DIR}/cmake/version.cmake
+  BYPRODUCTS ${OVS_VERSION_HPP}
+  COMMENT "Generando version.hpp")
+add_dependencies(ov-serve ovs_version)
+target_include_directories(ov-serve PRIVATE "${CMAKE_BINARY_DIR}/generated")
 
 target_link_libraries(ov-serve PRIVATE
   openvino::genai

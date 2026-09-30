@@ -3,10 +3,11 @@
 #include <csignal>
 #include <cstdlib>
 #include <iostream>
-#include <openvino/genai/version.hpp>
+#include <openvino/runtime/core.hpp>
 #include <string>
 
 #include "api.hpp"
+#include "banner.hpp"
 #include "engine.hpp"
 #include "model_registry.hpp"
 #include "util.hpp"
@@ -26,7 +27,8 @@ void usage(const char* argv0) {
               << "  --cache-dir <dir>      cache de modelos compilados (default ~/.cache/ov-serve)\n"
               << "  --keep-alive <seg>     segundos que el modelo queda cargado (default 300, -1 = siempre)\n"
               << "  --num-predict <n>      tokens maximos por defecto (default 2048)\n"
-              << "  --threads <n>          hilos HTTP (default 8)\n";
+              << "  --threads <n>          hilos HTTP (default 8)\n"
+              << "  --version              muestra la version y termina\n";
 }
 
 std::string env_or(const char* name, std::string def) {
@@ -67,7 +69,10 @@ int main(int argc, char** argv) {
         else if (a == "--keep-alive") cfg.default_keep_alive = std::chrono::seconds(std::stoll(next()));
         else if (a == "--num-predict") cfg.default_num_predict = std::stoul(next());
         else if (a == "--threads") threads = std::stoi(next());
-        else if (a == "-h" || a == "--help") {
+        else if (a == "-v" || a == "--version") {
+            std::cout << "ov-serve " << ovs::version_string() << "\n";
+            return 0;
+        } else if (a == "-h" || a == "--help") {
             usage(argv[0]);
             return 0;
         } else {
@@ -93,13 +98,14 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, [](int) { g_server->stop(); });
     std::signal(SIGTERM, [](int) { g_server->stop(); });
 
-    auto v = ov::genai::get_version();
-    std::cerr << "ov-serve | OpenVINO GenAI " << v.buildNumber << " | device " << cfg.device << "\n"
-              << "modelos: " << models_dir << (ollama ? " + " + ollama->string() : "") << "\n";
-    for (auto& m : registry.list())
-        std::cerr << "  - " << m.name << " [" << ovs::format_name(m.format) << ", " << ovs::human_size(m.size)
-                  << ", " << m.source << "]\n";
-    std::cerr << "escuchando en http://" << host << ":" << port << "\n";
+    ovs::BannerInfo banner{host, port, cfg.device, models_dir, ollama.has_value(),
+                           std::filesystem::exists(ovs::expand_home(ollama_dir)), {}, registry.list()};
+    try {
+        banner.available_devices = ov::Core().get_available_devices();
+    } catch (const std::exception&) {
+        // sin dispositivos listables: el banner simplemente no los muestra
+    }
+    ovs::print_banner(banner);
 
     if (!srv.listen(host, port)) {
         std::cerr << "No se pudo escuchar en " << host << ":" << port << " (¿Ollama ya esta corriendo?)\n";
