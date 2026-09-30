@@ -1,0 +1,15 @@
+# build
+build/
+cmake-build-*/
+# dependencias descargadas (OpenVINO GenAI archive, etc.)
+third_party/
+# modelos convertidos / cache
+models/
+*.bin
+*.xml
+!CMakeLists.txt
+# editor / local
+.vscode/
+.idea/
+session.restore
+compile_commands.json
