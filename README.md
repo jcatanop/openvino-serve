@@ -155,8 +155,8 @@ servidores cambiando solo el puerto. Descarga: `scripts/pull_hf.sh <repo> <nombr
 | Ollama | Equivalente OpenVINO IR | Estado |
 |---|---|---|
 | `qwen2.5-coder:7b` | `OpenVINO/Qwen2.5-Coder-7B-Instruct-int4-ov` (oficial) | ✅ |
-| `qwen2.5-coder:14b` | `OpenVINO/Qwen2.5-Coder-14B-Instruct-int4-ov` (oficial, 8.5 GB) | ⏳ descarga pendiente |
-| `batiai/gemma4-e4b:q4` | `OpenVINO/gemma-4-E4B-it-int4-ov` (oficial, 6.5 GB, multimodal → VLMPipeline) | ⏳ descarga pendiente |
+| `qwen2.5-coder:14b` | `OpenVINO/Qwen2.5-Coder-14B-Instruct-int4-ov` (oficial, 8.5 GB) | ✅ |
+| `batiai/gemma4-e4b:q4` | `OpenVINO/gemma-4-E4B-it-int4-ov` (oficial, 6.5 GB, multimodal → VLMPipeline, solo texto) | ✅ |
 | `qwen2.5-coder:1.5b-base` | no hay oficial del *base*; generado con `scripts/convert.sh Qwen/Qwen2.5-Coder-1.5B` | ✅ |
 | `llama3.1:8b` | sin IR oficial (hay conversiones de terceros, p. ej. `EmbeddedLLM/Llama-3.1-8B-Instruct-int4-sym-ov`) | ❌ |
 | `gemma4:12b` | sin IR oficial; convertir necesita >24 GB de RAM | ❌ |
