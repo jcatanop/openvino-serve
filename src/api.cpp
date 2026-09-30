@@ -64,6 +64,23 @@ json model_details(const ModelInfo& m) {
     return d;
 }
 
+// model_info estilo Ollama; incluye "<arquitectura>.context_length" si config.json lo trae.
+json model_info(const ModelInfo& m) {
+    json mi = {{"general.path", m.path.string()}, {"general.source", m.source}};
+    if (m.format != ModelFormat::OpenVINO_IR) return mi;
+    std::ifstream f(m.path / "config.json");
+    if (!f) return mi;
+    auto cfg = json::parse(f, nullptr, false);
+    if (cfg.is_discarded()) return mi;
+    const json& tc = cfg.contains("text_config") ? cfg["text_config"] : cfg;  // VLM: config del LLM anidada
+    std::string arch = cfg.value("model_type", "");
+    if (!arch.empty()) mi["general.architecture"] = arch;
+    else arch = "general";
+    if (auto it = tc.find("max_position_embeddings"); it != tc.end() && it->is_number_integer())
+        mi[arch + ".context_length"] = *it;
+    return mi;
+}
+
 json model_entry(const ModelInfo& m) {
     auto modified = std::chrono::clock_cast<std::chrono::system_clock>(m.modified);
     return {{"name", m.name},
@@ -93,6 +110,23 @@ GenerateRequest parse_ollama_request(const json& body, bool chat) {
     return req;
 }
 
+bool non_empty(const json& j, const char* key) {
+    auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return false;
+    if (it->is_array() || it->is_object() || it->is_string()) return !it->empty() && *it != "";
+    return true;
+}
+
+// Devuelve el motivo si la peticion usa algo que ov-serve aun no implementa.
+std::string unsupported_fields(const json& body) {
+    if (non_empty(body, "tools")) return "does not support tools";
+    if (non_empty(body, "format")) return "does not support format (structured output) in ov-serve yet";
+    if (non_empty(body, "images")) return "does not support images in ov-serve yet";
+    for (auto& m : body.value("messages", json::array()))
+        if (m.is_object() && non_empty(m, "images")) return "does not support images in ov-serve yet";
+    return {};
+}
+
 // Streaming NDJSON: cada linea es un objeto JSON, la ultima con "done": true.
 void handle_ollama(const httplib::Request& httpreq, httplib::Response& res, const ModelRegistry& registry,
                    Engine& engine, bool chat) {
@@ -101,6 +135,8 @@ void handle_ollama(const httplib::Request& httpreq, httplib::Response& res, cons
 
     GenerateRequest req = parse_ollama_request(body, chat);
     if (req.model.empty()) return send_error(res, 400, "model is required");
+    // Aun no soportados: mejor un 400 explicito (como Ollama) que ignorarlos en silencio.
+    if (auto u = unsupported_fields(body); !u.empty()) return send_error(res, 400, req.model + " " + u);
 
     auto base = [model = req.model](bool done) {
         return json{{"model", model}, {"created_at", rfc3339()}, {"done", done}};
@@ -215,6 +251,8 @@ void handle_openai_chat(const httplib::Request& httpreq, httplib::Response& res,
     json body = json::parse(httpreq.body, nullptr, false);
     if (body.is_discarded()) return send_error(res, 400, "invalid JSON body");
     GenerateRequest req = parse_openai_request(body);
+    if (non_empty(body, "tools"))
+        return send_json(res, json{{"error", {{"message", req.model + " does not support tools"}, {"type", "invalid_request_error"}}}}, 400);
     if (req.model.empty()) return send_error(res, 400, "model is required");
 
     const std::string id = random_id("chatcmpl-");
@@ -319,7 +357,7 @@ void register_routes(httplib::Server& srv, const ModelRegistry& registry, Engine
                             {"parameters", ""},
                             {"template", ""},
                             {"details", model_details(*m)},
-                            {"model_info", {{"general.path", m->path.string()}, {"general.source", m->source}}},
+                            {"model_info", model_info(*m)},
                             {"capabilities", json::array({"completion"})},
                             {"modified_at", rfc3339(modified)}});
     });

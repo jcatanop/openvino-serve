@@ -13,9 +13,9 @@ servidor sin cambios: escucha por defecto en `127.0.0.1:11434`.
 | `GET /`, `HEAD /`, `GET /api/version` | ✅ |
 | `GET /api/tags` (= `ollama list`) | ✅ |
 | `GET /api/ps` (= `ollama ps`) | ✅ |
-| `POST /api/show` | ✅ (metadatos mínimos) |
+| `POST /api/show` | ✅ (metadatos mínimos, `<arch>.context_length`) |
 | `POST /api/generate` (stream NDJSON / no stream, `system`, `raw`, `options`, `keep_alive`) | ✅ |
-| `POST /api/chat` (stream NDJSON / no stream) | ✅ texto; ❌ imágenes, tools |
+| `POST /api/chat` (stream NDJSON / no stream) | ✅ texto; ❌ `tools`, `format`, `images` (400 explícito) |
 | `GET /v1/models`, `POST /v1/chat/completions` (SSE) | ✅ |
 | `/api/pull`, `/api/create`, `/api/delete`, `/api/copy`, `/api/push` | ❌ 501 |
 | `/api/embed`, `/api/embeddings` | ❌ 501 (GenAI tiene `TextEmbeddingPipeline`) |

@@ -3,6 +3,15 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versionado [SemVer](https://semver.org/lang/es/).
 La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` en `CMakeLists.txt`.
 
+## [Sin publicar]
+
+### Cambiado
+- `/api/chat` y `/api/generate` devuelven 400 en vez de ignorar `tools`, `format` e `images`
+  (aún no soportados); `/v1/chat/completions` hace lo mismo con `tools`.
+
+### Añadido
+- `/api/show`: `model_info` incluye `general.architecture` y `<arquitectura>.context_length`.
+
 ## [0.1.0] - 2026-09-30
 
 Primera versión funcional.
