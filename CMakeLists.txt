@@ -26,7 +26,11 @@ FetchContent_Declare(httplib
 FetchContent_Declare(json
   URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-FetchContent_MakeAvailable(httplib json)
+# stb_image (solo cabecera) para decodificar las imagenes PNG/JPEG que llegan en base64.
+FetchContent_Declare(stb
+  URL https://github.com/nothings/stb/archive/2c980bb59875b0d32144a71867fbdebb2f77cd20.tar.gz
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(httplib json stb)
 
 add_executable(ov-serve
   src/main.cpp
@@ -35,6 +39,7 @@ add_executable(ov-serve
   src/api.cpp
   src/util.cpp
   src/output_parser.cpp
+  src/image.cpp
   src/banner.cpp)
 
 # Version: la fuente unica es project(VERSION ...). El commit de git se actualiza en cada build.
@@ -46,6 +51,7 @@ add_custom_target(ovs_version
   COMMENT "Generando version.hpp")
 add_dependencies(ov-serve ovs_version)
 target_include_directories(ov-serve PRIVATE "${CMAKE_BINARY_DIR}/generated")
+target_include_directories(ov-serve SYSTEM PRIVATE "${stb_SOURCE_DIR}")
 
 target_link_libraries(ov-serve PRIVATE
   openvino::genai

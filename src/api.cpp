@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 #include <random>
 
+#include "image.hpp"
 #include "util.hpp"
 #include "version.hpp"
 
@@ -97,12 +98,25 @@ json timings(const GenerateResult& r) {
             {"eval_count", r.eval_count},               {"eval_duration", r.eval_duration}};
 }
 
+void add_images(std::vector<std::string>& out, const json& j) {
+    if (!j.is_array()) return;
+    for (auto& img : j)
+        if (img.is_string()) out.push_back(img.get<std::string>());
+}
+
 GenerateRequest parse_ollama_request(const json& body, bool chat) {
     GenerateRequest req;
     req.model = body.value("model", "");
     req.chat = chat;
-    if (chat) req.messages = body.value("messages", json::array());
-    else req.prompt = body.value("prompt", "");
+    if (chat) {
+        req.messages = body.value("messages", json::array());
+        // GenAI asocia las imagenes al ultimo mensaje de usuario: se juntan las de toda la conversacion.
+        for (auto& m : req.messages)
+            if (m.is_object() && m.contains("images")) add_images(req.images_b64, m["images"]);
+    } else {
+        req.prompt = body.value("prompt", "");
+        if (body.contains("images")) add_images(req.images_b64, body["images"]);
+    }
     req.system = body.value("system", "");
     req.raw = body.value("raw", false);
     req.options = body.value("options", json::object());
@@ -124,19 +138,10 @@ std::string trim_ws(const std::string& s) {
     return s.substr(a, s.find_last_not_of(ws) - a + 1);
 }
 
-bool non_empty(const json& j, const char* key) {
-    auto it = j.find(key);
-    if (it == j.end() || it->is_null()) return false;
-    if (it->is_array() || it->is_object() || it->is_string()) return !it->empty() && *it != "";
-    return true;
-}
-
-// Devuelve el motivo si la peticion usa algo que ov-serve aun no implementa.
-std::string unsupported_fields(const json& body) {
-    if (non_empty(body, "images")) return "does not support images in ov-serve yet";
-    for (auto& m : body.value("messages", json::array()))
-        if (m.is_object() && non_empty(m, "images")) return "does not support images in ov-serve yet";
-    return {};
+// Decodifica las imagenes base64 de la peticion (lanza InvalidImage).
+void decode_images(GenerateRequest& req) {
+    for (auto& b64 : req.images_b64) req.images.push_back(decode_image_base64(b64));
+    req.images_b64.clear();
 }
 
 // Streaming NDJSON: cada linea es un objeto JSON, la ultima con "done": true.
@@ -146,8 +151,6 @@ void handle_ollama(const httplib::Request& httpreq, httplib::Response& res, Engi
 
     GenerateRequest req = parse_ollama_request(body, chat);
     if (req.model.empty()) return send_error(res, 400, "model is required");
-    // Aun no soportados: mejor un 400 explicito (como Ollama) que ignorarlos en silencio.
-    if (auto u = unsupported_fields(body); !u.empty()) return send_error(res, 400, req.model + " " + u);
 
     auto base = [model = req.model](bool done) {
         return json{{"model", model}, {"created_at", rfc3339()}, {"done", done}};
@@ -187,9 +190,12 @@ void handle_ollama(const httplib::Request& httpreq, httplib::Response& res, Engi
     // Validar modelo y capacidades antes de empezar el stream para poder devolver 404/400.
     try {
         engine.validate(req);
+        decode_images(req);
     } catch (const ModelNotFound& e) {
         return send_error(res, 404, e.what());
     } catch (const Unsupported& e) {
+        return send_error(res, 400, e.what());
+    } catch (const InvalidImage& e) {
         return send_error(res, 400, e.what());
     }
 
@@ -258,8 +264,16 @@ GenerateRequest parse_openai_request(const json& body) {
         // content puede ser una lista de partes [{type:"text", text:"..."}]
         if (m.contains("content") && m["content"].is_array()) {
             std::string text;
-            for (auto& part : m["content"])
-                if (part.value("type", "") == "text") text += part.value("text", "");
+            for (auto& part : m["content"]) {
+                std::string type = part.value("type", "");
+                if (type == "text") text += part.value("text", "");
+                // image_url: {"url": "data:image/png;base64,..."} (las URL http no se descargan)
+                if (type == "image_url" && part.contains("image_url")) {
+                    const json& iu = part["image_url"];
+                    std::string url = iu.is_string() ? iu.get<std::string>() : iu.value("url", "");
+                    if (!url.empty()) req.images_b64.push_back(url);
+                }
+            }
             out["content"] = text;
         } else if (!m.contains("content") || m["content"].is_null()) {
             out["content"] = "";
@@ -293,9 +307,12 @@ void handle_openai_chat(const httplib::Request& httpreq, httplib::Response& res,
     if (req.model.empty()) return send_error(res, 400, "model is required");
     try {
         engine.validate(req);
+        decode_images(req);
     } catch (const ModelNotFound& e) {
         return send_json(res, json{{"error", {{"message", e.what()}, {"type", "not_found_error"}}}}, 404);
     } catch (const Unsupported& e) {
+        return send_json(res, json{{"error", {{"message", e.what()}, {"type", "invalid_request_error"}}}}, 400);
+    } catch (const InvalidImage& e) {
         return send_json(res, json{{"error", {{"message", e.what()}, {"type", "invalid_request_error"}}}}, 400);
     }
 

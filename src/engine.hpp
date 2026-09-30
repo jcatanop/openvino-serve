@@ -7,7 +7,9 @@
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <openvino/runtime/tensor.hpp>
 #include <optional>
+#include <vector>
 #include <string>
 #include <thread>
 
@@ -39,6 +41,8 @@ struct GenerateRequest {
     nlohmann::json tools = nlohmann::json::array();     // definiciones de herramientas (/api/chat)
     nlohmann::json format;                              // "json" o un esquema JSON (salida estructurada)
     std::optional<bool> think;                          // razonamiento: activarlo/desactivarlo
+    std::vector<std::string> images_b64;                // imagenes tal como llegan (base64 / data URL)
+    std::vector<ov::Tensor> images;                     // ya decodificadas (RGB u8 [1,H,W,3]) para VLMPipeline
     std::optional<std::chrono::seconds> keep_alive;     // <0 = nunca descargar
 };
 

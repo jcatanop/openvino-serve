@@ -5,9 +5,6 @@ La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` 
 
 ## [Sin publicar]
 
-### Cambiado
-- `/api/chat` devuelve 400 en vez de ignorar `images` (aún no soportadas).
-
 ### Añadido
 - `tools` en `/api/chat` y `/v1/chat/completions`: las herramientas llegan a la plantilla de chat y la salida
   del modelo se convierte en `tool_calls` (formatos Hermes/Qwen y Gemma 4, más JSON suelto con nombre declarado).
@@ -16,6 +13,9 @@ La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` 
   `StructuredOutputConfig` de GenAI.
 - `think`: activa/desactiva el razonamiento (`enable_thinking`) y lo devuelve en `message.thinking`; 400 si el
   modelo no razona.
+- Imágenes en modelos multimodales (`VLMPipeline`): `images` en `/api/chat` y `/api/generate`, e `image_url`
+  (data URL) en `/v1/chat/completions`. Se decodifican con stb_image. 400 si el modelo no es multimodal o la
+  imagen no es válida.
 - `/api/show`: `model_info` incluye `general.architecture` y `<arquitectura>.context_length`.
 
 ## [0.1.0] - 2026-09-30

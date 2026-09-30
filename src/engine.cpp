@@ -167,9 +167,12 @@ static void check_traits(const GenerateRequest& req, const TemplateTraits& t) {
     if (req.think.value_or(false) && !t.thinking) throw Unsupported("\"" + req.model + "\" does not support thinking");
 }
 
+static bool has_images(const GenerateRequest& req) { return !req.images.empty() || !req.images_b64.empty(); }
+
 void Engine::validate(const GenerateRequest& req) const {
     auto info = registry_.find(req.model);
     if (!info) throw ModelNotFound("model '" + req.model + "' not found");
+    if (has_images(req) && !info->vlm) throw Unsupported(req.model + " does not support images");
     // Con la plantilla en disco se evita cargar un modelo en balde; los GGUF se comprueban al cargar.
     if (auto tpl = read_chat_template(*info); !tpl.empty()) check_traits(req, analyze_template(tpl));
 }
@@ -249,7 +252,7 @@ GenerateResult Engine::generate(const GenerateRequest& req, const ChunkCallback&
         r.prompt_eval_duration = static_cast<int64_t>(ttft_ms * 1e6);
         r.eval_duration = static_cast<int64_t>(std::max(0.0, gen_ms - ttft_ms) * 1e6);
     };
-    if (vlm_) run(*vlm_, std::vector<ov::Tensor>{});
+    if (vlm_) run(*vlm_, req.images);
     else run(*pipe_);
     emit(parser.finish());
     r.tool_calls = parser.tool_calls();

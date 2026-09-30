@@ -14,9 +14,9 @@ servidor sin cambios: escucha por defecto en `127.0.0.1:11434`.
 | `GET /api/tags` (= `ollama list`) | ✅ |
 | `GET /api/ps` (= `ollama ps`) | ✅ |
 | `POST /api/show` | ✅ (metadatos mínimos, `<arch>.context_length`) |
-| `POST /api/generate` (stream NDJSON / no stream, `system`, `raw`, `options`, `keep_alive`, `format`, `think`) | ✅ |
-| `POST /api/chat` (stream NDJSON / no stream, `tools`, `format`, `think`) | ✅; ❌ `images` (400 explícito) |
-| `GET /v1/models`, `POST /v1/chat/completions` (SSE, `tools`, `response_format`) | ✅ |
+| `POST /api/generate` (stream NDJSON / no stream, `system`, `raw`, `options`, `keep_alive`, `format`, `think`, `images`) | ✅ |
+| `POST /api/chat` (stream NDJSON / no stream, `tools`, `format`, `think`, `images`) | ✅ |
+| `GET /v1/models`, `POST /v1/chat/completions` (SSE, `tools`, `response_format`, `image_url` en data URL) | ✅ |
 | `/api/pull`, `/api/create`, `/api/delete`, `/api/copy`, `/api/push` | ❌ 501 |
 | `/api/embed`, `/api/embeddings` | ❌ 501 (GenAI tiene `TextEmbeddingPipeline`) |
 
@@ -95,6 +95,10 @@ Opciones de Ollama soportadas en `options`: `num_predict`, `temperature`, `top_p
   el razonamiento va en `message.thinking` (`reasoning_content` en OpenAI), no en `content`. En modelos sin
   razonamiento, `think:true` da 400 `"<modelo>" does not support thinking`.
 
+- **Imágenes** (`images` en base64, PNG/JPEG/BMP/GIF): se decodifican con stb_image y se pasan a `VLMPipeline`
+  en modelos multimodales. GenAI las asocia al último mensaje de usuario, así que se juntan las de toda la
+  conversación. En modelos solo de texto: 400 `"<modelo> does not support images"`.
+
 ## Arquitectura
 
 ```
@@ -104,6 +108,7 @@ src/engine.cpp          ov::genai::LLMPipeline: carga perezosa, keep_alive, 1 mo
                         mapeo de opciones -> GenerationConfig, streaming por callback, métricas
 src/model_registry.cpp  descubrimiento de modelos (IR, GGUF, almacén de Ollama) y lectura de la plantilla
 src/output_parser.cpp   separa en streaming contenido, razonamiento y llamadas a herramientas
+src/image.cpp           base64 -> imagen RGB (stb_image) -> ov::Tensor para VLMPipeline
 ```
 
 - Las peticiones se **serializan** (un `LLMPipeline` no es thread-safe). Para concurrencia real el siguiente
@@ -173,7 +178,7 @@ servidores cambiando solo el puerto. Descarga: `scripts/pull_hf.sh <repo> <nombr
 |---|---|---|
 | `qwen2.5-coder:7b` | `OpenVINO/Qwen2.5-Coder-7B-Instruct-int4-ov` (oficial) | ✅ |
 | `qwen2.5-coder:14b` | `OpenVINO/Qwen2.5-Coder-14B-Instruct-int4-ov` (oficial, 8.5 GB) | ✅ |
-| `batiai/gemma4-e4b:q4` | `OpenVINO/gemma-4-E4B-it-int4-ov` (oficial, 6.5 GB, multimodal → VLMPipeline, solo texto) | ✅ |
+| `batiai/gemma4-e4b:q4` | `OpenVINO/gemma-4-E4B-it-int4-ov` (oficial, 6.5 GB, multimodal → VLMPipeline, texto e imágenes) | ✅ |
 | `qwen2.5-coder:1.5b-base` | no hay oficial del *base*; generado con `scripts/convert.sh Qwen/Qwen2.5-Coder-1.5B` | ✅ |
 | `llama3.1:8b` | sin IR oficial (hay conversiones de terceros, p. ej. `EmbeddedLLM/Llama-3.1-8B-Instruct-int4-sym-ov`) | ❌ |
 | `gemma4:12b` | sin IR oficial; convertir necesita >24 GB de RAM | ❌ |
