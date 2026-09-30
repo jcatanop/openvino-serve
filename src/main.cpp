@@ -92,6 +92,12 @@ int main(int argc, char** argv) {
     srv.new_task_queue = [threads] { return new httplib::ThreadPool(threads); };
     srv.set_read_timeout(std::chrono::minutes(10));
     srv.set_write_timeout(std::chrono::minutes(10));
+    // cpp-httplib activa SO_REUSEPORT por defecto: dos ov-serve podrian escuchar en el mismo puerto y
+    // repartirse las peticiones. Solo SO_REUSEADDR, para que un segundo arranque falle como en Ollama.
+    srv.set_socket_options([](socket_t sock) {
+        int yes = 1;
+        setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    });
     ovs::register_routes(srv, registry, engine);
 
     g_server = &srv;

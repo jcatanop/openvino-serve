@@ -20,6 +20,10 @@ La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` 
   y `quantization_level` calculados de los pesos del IR, y en `model_info` `general.architecture`,
   `general.parameter_count` y `<arquitectura>.context_length`. `/api/tags` incluye también `capabilities`.
 
+### Corregido
+- Un segundo ov-serve en el mismo puerto arrancaba sin error y se repartía las peticiones con el primero
+  (cpp-httplib usa `SO_REUSEPORT` por defecto). Ahora falla con "No se pudo escuchar", como Ollama.
+
 ## [0.1.0] - 2026-09-30
 
 Primera versión funcional.
