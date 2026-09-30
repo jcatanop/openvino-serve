@@ -29,7 +29,7 @@ set +e
 systemd-run --user --wait --pipe --collect -p MemoryMax="$mem" -p MemorySwapMax=0 \
     -E HF_HUB_CACHE="$HF_HUB_CACHE" ${HF_TOKEN:+-E HF_TOKEN="$HF_TOKEN"} \
     "$root/.venv-convert/bin/optimum-cli" export openvino \
-        --model "$repo" --weight-format "$fmt" "$@" "$tmp" >>"$log" 2>&1
+        --model "$repo" --cache_dir "$HF_HUB_CACHE" --weight-format "$fmt" "$@" "$tmp" >>"$log" 2>&1
 rc=$?
 set -e
 grep -E "Memory peak|Service runtime|Finished with result" "$log" | sed 's/^\s*/   /' || true

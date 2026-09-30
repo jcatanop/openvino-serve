@@ -17,10 +17,12 @@ struct ModelInfo {
     uint64_t size = 0;            // bytes en disco
     std::string digest;           // sha256 (Ollama) o hash sintetico
     std::filesystem::file_time_type modified;
+    bool vlm = false;             // IR multimodal (openvino_language_model.xml) -> VLMPipeline
 };
 
 // Descubre modelos en:
 //  - models_dir/<nombre>/openvino_model.xml   -> OpenVINO IR (p.ej. exportado con optimum-cli)
+//  - models_dir/<nombre>/openvino_language_model.xml -> OpenVINO IR multimodal (VLM)
 //  - models_dir/<nombre>.gguf                  -> GGUF
 //  - ~/.ollama/models (manifests + blobs)      -> GGUF de Ollama (opcional)
 class ModelRegistry {

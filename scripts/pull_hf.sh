@@ -11,13 +11,17 @@ auth=()
 [[ -n "${HF_TOKEN:-}" ]] && auth=(-H "Authorization: Bearer $HF_TOKEN")
 
 mkdir -p "$dest"
-files=$(curl -fsSL "${auth[@]}" "https://huggingface.co/api/models/$repo" |
-    python3 -c 'import json,sys; print("\n".join(s["rfilename"] for s in json.load(sys.stdin)["siblings"]))')
+# "archivo tamaño" por linea; permite saltar los archivos ya completos (curl -C - falla con HTTP 416)
+files=$(curl -fsSL "${auth[@]}" "https://huggingface.co/api/models/$repo?blobs=true" |
+    python3 -c 'import json,sys
+for s in json.load(sys.stdin)["siblings"]: print(s["rfilename"], s.get("size", 0))')
 
-for f in $files; do
+while read -r f size; do
     case "$f" in .gitattributes|README.md|*.png|*.jpg) continue ;; esac
+    if [[ -f "$dest/$f" && "$(stat -c %s "$dest/$f")" == "$size" ]]; then continue; fi
     echo ">> $f"
     mkdir -p "$dest/$(dirname "$f")"
-    curl -fL --retry 3 -C - "${auth[@]}" -o "$dest/$f" "https://huggingface.co/$repo/resolve/main/$f"
-done
-echo "Listo: $dest  (nombre en el servidor: $name:latest)"
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -C - "${auth[@]}" -o "$dest/$f" "https://huggingface.co/$repo/resolve/main/$f"
+done <<< "$files"
+[[ "$name" == *:* ]] || name="$name:latest"
+echo "Listo: $dest  (nombre en el servidor: $name)"

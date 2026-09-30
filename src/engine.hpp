@@ -15,6 +15,7 @@
 
 namespace ov::genai {
 class LLMPipeline;
+class VLMPipeline;
 }
 
 namespace ovs {
@@ -91,7 +92,8 @@ private:
     // Escrituras de current_ requieren ambos; lecturas bastan con cualquiera de los dos.
     mutable std::mutex mtx_;
     mutable std::mutex state_mtx_;
-    std::unique_ptr<ov::genai::LLMPipeline> pipe_;
+    std::unique_ptr<ov::genai::LLMPipeline> pipe_;  // modelos de texto
+    std::unique_ptr<ov::genai::VLMPipeline> vlm_;   // modelos multimodales (por ahora solo texto)
     std::optional<LoadedModelInfo> current_;
 
     std::atomic<bool> stop_{false};

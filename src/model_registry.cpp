@@ -32,18 +32,34 @@ static std::string synthetic_digest(const fs::path& p) {
     return buf;
 }
 
+// Directorios de modelo: models_dir/<nombre> o, con namespace como en Ollama, models_dir/<ns>/<nombre>
+// (p. ej. models/batiai/gemma4-e4b:q4 -> "batiai/gemma4-e4b:q4"). Los directorios que empiezan con '.' se ignoran.
 void ModelRegistry::scan_models_dir(std::vector<ModelInfo>& out) const {
     std::error_code ec;
     if (!fs::is_directory(models_dir_, ec)) return;
-    for (auto& e : fs::directory_iterator(models_dir_, ec)) {
+
+    auto try_add = [&](const fs::directory_entry& e, const std::string& prefix) {
         const auto& p = e.path();
-        if (e.is_directory() && fs::exists(p / "openvino_model.xml")) {
-            out.push_back({normalize(p.filename().string()), p, ModelFormat::OpenVINO_IR, "models-dir", dir_size(p),
-                           synthetic_digest(p), fs::last_write_time(p / "openvino_model.xml", ec)});
-        } else if (e.is_regular_file() && p.extension() == ".gguf") {
-            out.push_back({normalize(p.stem().string()), p, ModelFormat::GGUF, "models-dir", e.file_size(ec),
-                           synthetic_digest(p), e.last_write_time(ec)});
+        if (e.is_directory()) {
+            const bool vlm = fs::exists(p / "openvino_language_model.xml");
+            if (!vlm && !fs::exists(p / "openvino_model.xml")) return false;
+            auto xml = p / (vlm ? "openvino_language_model.xml" : "openvino_model.xml");
+            out.push_back({normalize(prefix + p.filename().string()), p, ModelFormat::OpenVINO_IR, "models-dir",
+                           dir_size(p), synthetic_digest(p), fs::last_write_time(xml, ec), vlm});
+            return true;
         }
+        if (e.is_regular_file() && p.extension() == ".gguf") {
+            out.push_back({normalize(prefix + p.stem().string()), p, ModelFormat::GGUF, "models-dir",
+                           e.file_size(ec), synthetic_digest(p), e.last_write_time(ec)});
+            return true;
+        }
+        return false;
+    };
+
+    for (auto& e : fs::directory_iterator(models_dir_, ec)) {
+        const std::string fname = e.path().filename().string();
+        if (fname.starts_with(".") || try_add(e, "") || !e.is_directory()) continue;
+        for (auto& sub : fs::directory_iterator(e.path(), ec)) try_add(sub, fname + "/");
     }
 }
 

@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <openvino/genai/llm_pipeline.hpp>
+#include <openvino/genai/visual_language/pipeline.hpp>
 
 #include "util.hpp"
 
@@ -35,6 +36,7 @@ void Engine::reaper_loop() {
 
 void Engine::clear_model() {
     pipe_.reset();
+    vlm_.reset();
     std::lock_guard s(state_mtx_);
     current_.reset();
 }
@@ -53,16 +55,17 @@ std::filesystem::path Engine::gguf_link(const ModelInfo& info) const {
 }
 
 int64_t Engine::ensure_loaded(const ModelInfo& info) {
-    if (current_ && current_->model.name == info.name && pipe_) return 0;
+    if (current_ && current_->model.name == info.name && (pipe_ || vlm_)) return 0;
 
     clear_model();
 
-    std::cerr << "[engine] cargando " << info.name << " (" << format_name(info.format) << ") en " << cfg_.device
+    std::cerr << "[engine] cargando " << info.name << " (" << format_name(info.format) << (info.vlm ? ", vlm" : "") << ") en " << cfg_.device
               << " desde " << info.path << "\n";
     auto t0 = steady::now();
     ov::AnyMap props;
     if (!cfg_.cache_dir.empty()) props[ov::cache_dir.name()] = cfg_.cache_dir;
-    pipe_ = std::make_unique<ov::genai::LLMPipeline>(gguf_link(info), cfg_.device, props);
+    if (info.vlm) vlm_ = std::make_unique<ov::genai::VLMPipeline>(info.path, cfg_.device, props);
+    else pipe_ = std::make_unique<ov::genai::LLMPipeline>(gguf_link(info), cfg_.device, props);
     auto t1 = steady::now();
     std::cerr << "[engine] cargado en " << ns_between(t0, t1) / 1'000'000 << " ms\n";
 
@@ -132,33 +135,37 @@ GenerateResult Engine::generate(const GenerateRequest& req, const ChunkCallback&
     GenerateResult r;
     r.load_duration = ensure_loaded(*info);
 
-    auto cfg = make_config(pipe_->get_generation_config(), req.options, cfg_.default_num_predict);
     auto streamer = [&](std::string chunk) {
         return on_chunk(chunk) ? ov::genai::StreamingStatus::RUNNING : ov::genai::StreamingStatus::STOP;
     };
+    // LLMPipeline y VLMPipeline comparten la forma de generate(); VLM recibe ademas la lista de imagenes.
+    // Las metricas se leen aqui porque VLMDecodedResults redefine perf_metrics.
+    auto run = [&](auto& p, auto&&... images) {
+        auto cfg = make_config(p.get_generation_config(), req.options, cfg_.default_num_predict);
+        auto res = [&] {
+            if (req.chat) return p.generate(to_history(req.messages, req.system), images..., cfg, streamer);
+            if (req.raw) {
+                cfg.apply_chat_template = false;
+                return p.generate(req.prompt, images..., cfg, streamer);
+            }
+            json msgs = json::array({{{"role", "user"}, {"content", req.prompt}}});
+            return p.generate(to_history(msgs, req.system), images..., cfg, streamer);
+        }();
 
-    ov::genai::DecodedResults res;
-    if (req.chat) {
-        res = pipe_->generate(to_history(req.messages, req.system), cfg, streamer);
-    } else if (req.raw) {
-        cfg.apply_chat_template = false;
-        res = pipe_->generate(req.prompt, cfg, streamer);
-    } else {
-        json msgs = json::array({{{"role", "user"}, {"content", req.prompt}}});
-        res = pipe_->generate(to_history(msgs, req.system), cfg, streamer);
-    }
+        if (!res.texts.empty()) r.text = res.texts[0];
+        if (!res.finish_reasons.empty() && res.finish_reasons[0] == ov::genai::GenerationFinishReason::LENGTH)
+            r.done_reason = "length";
+        auto& pm = res.perf_metrics;
+        r.prompt_eval_count = pm.get_num_input_tokens();
+        r.eval_count = pm.get_num_generated_tokens();
+        const double ttft_ms = pm.get_ttft().mean;
+        const double gen_ms = pm.get_generate_duration().mean;
+        r.prompt_eval_duration = static_cast<int64_t>(ttft_ms * 1e6);
+        r.eval_duration = static_cast<int64_t>(std::max(0.0, gen_ms - ttft_ms) * 1e6);
+    };
+    if (vlm_) run(*vlm_, std::vector<ov::Tensor>{});
+    else run(*pipe_);
 
-    if (!res.texts.empty()) r.text = res.texts[0];
-    if (!res.finish_reasons.empty() && res.finish_reasons[0] == ov::genai::GenerationFinishReason::LENGTH)
-        r.done_reason = "length";
-
-    auto& pm = res.perf_metrics;
-    r.prompt_eval_count = pm.get_num_input_tokens();
-    r.eval_count = pm.get_num_generated_tokens();
-    const double ttft_ms = pm.get_ttft().mean;
-    const double gen_ms = pm.get_generate_duration().mean;
-    r.prompt_eval_duration = static_cast<int64_t>(ttft_ms * 1e6);
-    r.eval_duration = static_cast<int64_t>(std::max(0.0, gen_ms - ttft_ms) * 1e6);
     r.total_duration = ns_between(t_start, steady::now());
 
     touch(req.keep_alive);

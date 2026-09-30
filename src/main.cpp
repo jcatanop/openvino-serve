@@ -20,8 +20,8 @@ void usage(const char* argv0) {
               << "  --host <ip>            (default 127.0.0.1, env OVS_HOST)\n"
               << "  --port <n>             (default 11434, env OVS_PORT)\n"
               << "  --models-dir <dir>     modelos OpenVINO IR / .gguf (default ./models, env OVS_MODELS)\n"
-              << "  --ollama-dir <dir>     almacen de Ollama a reutilizar (default ~/.ollama/models)\n"
-              << "  --no-ollama            no leer modelos de Ollama\n"
+              << "  --ollama               listar tambien los GGUF de Ollama (~/.ollama/models); lentos en OpenVINO\n"
+              << "  --ollama-dir <dir>     como --ollama, con otro almacen de Ollama\n"
               << "  --device <dev>         CPU | GPU | NPU | AUTO (default CPU, env OVS_DEVICE)\n"
               << "  --cache-dir <dir>      cache de modelos compilados (default ~/.cache/ov-serve)\n"
               << "  --keep-alive <seg>     segundos que el modelo queda cargado (default 300, -1 = siempre)\n"
@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
     int port = std::stoi(env_or("OVS_PORT", "11434"));
     std::string models_dir = env_or("OVS_MODELS", "./models");
     std::string ollama_dir = "~/.ollama/models";
-    bool use_ollama = true;
+    bool use_ollama = false;  // los GGUF via OpenVINO rinden peor que los IR: solo bajo demanda
     int threads = 8;
     ovs::EngineConfig cfg;
     cfg.device = env_or("OVS_DEVICE", "CPU");
@@ -59,8 +59,9 @@ int main(int argc, char** argv) {
         if (a == "--host") host = next();
         else if (a == "--port") port = std::stoi(next());
         else if (a == "--models-dir") models_dir = next();
-        else if (a == "--ollama-dir") ollama_dir = next();
-        else if (a == "--no-ollama") use_ollama = false;
+        else if (a == "--ollama") use_ollama = true;
+        else if (a == "--ollama-dir") ollama_dir = next(), use_ollama = true;
+        else if (a == "--no-ollama") use_ollama = false;  // compatibilidad: ya es el comportamiento por defecto
         else if (a == "--device") cfg.device = next();
         else if (a == "--cache-dir") cfg.cache_dir = next();
         else if (a == "--keep-alive") cfg.default_keep_alive = std::chrono::seconds(std::stoll(next()));
