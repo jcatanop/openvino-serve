@@ -12,3 +12,4 @@ models/
 .idea/
 session.restore
 compile_commands.json
+.venv-convert/
