@@ -34,11 +34,13 @@ Se descubren automáticamente al arrancar y en cada petición:
    ```
    o convertir cualquier modelo HF con `optimum-cli export openvino --weight-format int4 ...`.
 2. **GGUF** — `models/<nombre>.gguf`.
-3. **Almacén de Ollama** — lee `~/.ollama/models/manifests` y carga directamente los blobs GGUF
+3. **Almacén de Ollama** (solo con `--ollama`) — lee `~/.ollama/models/manifests` y carga directamente los blobs GGUF
    (ej. `qwen2.5-coder:7b`). Soporte experimental de GenAI: solo algunas arquitecturas
    (llama, qwen2, qwen3…) y cuantizaciones (Q4_0, Q4_1, Q4_K, Q8_0, F16).
 
-Si el nombre existe en `models/` y en Ollama, gana `models/`.
+Si el nombre existe en `models/` y en Ollama, gana `models/`. Se admite un nivel de namespace:
+`models/batiai/gemma4-e4b:q4/` se expone como `batiai/gemma4-e4b:q4`. Los GGUF vía OpenVINO rinden bastante
+peor que los IR, por eso Ollama está desactivado por defecto.
 
 ## Compilar
 
@@ -58,7 +60,7 @@ El binario lleva RPATH al paquete de `third_party/`, no hace falta `setupvars.sh
 ```sh
 ./build/ov-serve                         # CPU, puerto 11434, modelos en ./models + Ollama
 ./build/ov-serve --device GPU            # iGPU Intel (ver abajo)
-./build/ov-serve --port 11435 --no-ollama
+./build/ov-serve --port 11435 --ollama     # incluir también los GGUF de Ollama
 
 ollama list
 ollama run qwen2.5-1.5b-int4 "hola"
@@ -139,19 +141,19 @@ Conclusiones:
 
 ## Equivalencias de los modelos de Ollama
 
-Los modelos IR se guardan en `models/` con **el mismo nombre que en Ollama** (p. ej. `models/qwen2.5-coder:14b/`).
-Así un cliente puede comparar ambos servidores cambiando solo el puerto. En ov-serve el IR tiene prioridad sobre el
-GGUF del mismo nombre.
+Los modelos IR se guardan en `models/` con **el mismo nombre que en Ollama**, así un cliente puede comparar ambos
+servidores cambiando solo el puerto. Descarga: `scripts/pull_hf.sh <repo> <nombre>`.
 
-| Ollama | Arquitectura | Equivalente OpenVINO | Estado |
-|---|---|---|---|
-| `qwen2.5-coder:7b` | qwen2 | `OpenVINO/Qwen2.5-Coder-7B-Instruct-int4-ov` | ✅ descargado |
-| `qwen2.5-coder:14b` | qwen2 | `OpenVINO/Qwen2.5-Coder-14B-Instruct-int4-ov` (8.5 GB) | ✅ descargado |
-| `qwen3-coder:30b` | qwen3moe 30B-A3B | `OpenVINO/Qwen3-Coder-30B-A3B-Instruct-int4-ov` (16.3 GB) | ✅ descargado |
-| `qwen2.5-coder:1.5b-base` | qwen2 (base, FIM) | no hay IR oficial del *base* → convertir `Qwen/Qwen2.5-Coder-1.5B` | pendiente (optimum-intel) |
-| `llama3.1:8b` | llama | no hay IR oficial → convertir `meta-llama/Llama-3.1-8B-Instruct` | pendiente (optimum-intel + swap) |
-| `ornith:9b` | qwen35 (Ornith‑1.0‑9B) | no hay IR → convertir `ornith-ai/Ornith-1.0-9B` | pendiente (optimum-intel + swap) |
-| `qwen3.6:latest` | qwen35moe 35B-A3B, visión | `OpenVINO/Qwen3.6-35B-A3B-int4-ov` (19.4 GB) | pendiente: requiere `VLMPipeline` |
-| `batiai/gemma4-e4b:q4` | gemma4 E4B, visión | `OpenVINO/gemma-4-E4B-it-int4-ov` (6.5 GB) | pendiente: requiere `VLMPipeline` |
-| `gemma4:12b` | gemma4 12B, visión/audio | sin IR oficial; convertir necesita >24 GB de RAM | no viable sin swap |
-| `nomic-embed-text` | nomic-bert (embeddings) | convertir `nomic-ai/nomic-embed-text-v1.5` | pendiente: requiere `/api/embed` |
+| Ollama | Equivalente OpenVINO IR | Estado |
+|---|---|---|
+| `qwen2.5-coder:7b` | `OpenVINO/Qwen2.5-Coder-7B-Instruct-int4-ov` (oficial) | ✅ |
+| `qwen2.5-coder:14b` | `OpenVINO/Qwen2.5-Coder-14B-Instruct-int4-ov` (oficial, 8.5 GB) | ⏳ descarga pendiente |
+| `batiai/gemma4-e4b:q4` | `OpenVINO/gemma-4-E4B-it-int4-ov` (oficial, 6.5 GB, multimodal → VLMPipeline) | ⏳ descarga pendiente |
+| `qwen2.5-coder:1.5b-base` | no hay oficial del *base*; generado con `scripts/convert.sh Qwen/Qwen2.5-Coder-1.5B` | ✅ |
+| `llama3.1:8b` | sin IR oficial (hay conversiones de terceros, p. ej. `EmbeddedLLM/Llama-3.1-8B-Instruct-int4-sym-ov`) | ❌ |
+| `gemma4:12b` | sin IR oficial; convertir necesita >24 GB de RAM | ❌ |
+| `ornith:9b` | sin IR; convertir `ornith-ai/Ornith-1.0-9B` necesita >19 GB de RAM | ❌ |
+| `nomic-embed-text` | sin IR oficial; además ov-serve aún no implementa `/api/embed` | ❌ |
+
+Conversión propia (`scripts/convert.sh`, optimum-intel, límite de 19 GB sin swap): 1.5B OK (pico 8.6 GB);
+7B falló al alcanzar 19 GB aun cargando en bf16. Desde 7B en adelante hace falta swap o usar IR ya publicados.
