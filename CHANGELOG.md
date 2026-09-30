@@ -6,10 +6,16 @@ La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` 
 ## [Sin publicar]
 
 ### Cambiado
-- `/api/chat` y `/api/generate` devuelven 400 en vez de ignorar `tools`, `format` e `images`
-  (aún no soportados); `/v1/chat/completions` hace lo mismo con `tools`.
+- `/api/chat` devuelve 400 en vez de ignorar `images` (aún no soportadas).
 
 ### Añadido
+- `tools` en `/api/chat` y `/v1/chat/completions`: las herramientas llegan a la plantilla de chat y la salida
+  del modelo se convierte en `tool_calls` (formatos Hermes/Qwen y Gemma 4, más JSON suelto con nombre declarado).
+  Se aceptan turnos `assistant` con `tool_calls` y `role:"tool"`. 400 si la plantilla no admite tools.
+- `format` (`"json"` o esquema JSON) en `/api/chat` y `/api/generate`, y `response_format` en OpenAI, con
+  `StructuredOutputConfig` de GenAI.
+- `think`: activa/desactiva el razonamiento (`enable_thinking`) y lo devuelve en `message.thinking`; 400 si el
+  modelo no razona.
 - `/api/show`: `model_info` incluye `general.architecture` y `<arquitectura>.context_length`.
 
 ## [0.1.0] - 2026-09-30

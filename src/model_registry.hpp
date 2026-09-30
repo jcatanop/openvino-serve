@@ -45,4 +45,8 @@ private:
 
 const char* format_name(ModelFormat f);
 
+// Plantilla de chat de un IR leida de disco, en el orden de GenAI: tokenizer_config.json,
+// processor_config.json, chat_template.json y chat_template.jinja. Vacia si no hay (o es GGUF).
+std::string read_chat_template(const ModelInfo& m);
+
 }  // namespace ovs

@@ -14,9 +14,9 @@ servidor sin cambios: escucha por defecto en `127.0.0.1:11434`.
 | `GET /api/tags` (= `ollama list`) | ✅ |
 | `GET /api/ps` (= `ollama ps`) | ✅ |
 | `POST /api/show` | ✅ (metadatos mínimos, `<arch>.context_length`) |
-| `POST /api/generate` (stream NDJSON / no stream, `system`, `raw`, `options`, `keep_alive`) | ✅ |
-| `POST /api/chat` (stream NDJSON / no stream) | ✅ texto; ❌ `tools`, `format`, `images` (400 explícito) |
-| `GET /v1/models`, `POST /v1/chat/completions` (SSE) | ✅ |
+| `POST /api/generate` (stream NDJSON / no stream, `system`, `raw`, `options`, `keep_alive`, `format`, `think`) | ✅ |
+| `POST /api/chat` (stream NDJSON / no stream, `tools`, `format`, `think`) | ✅; ❌ `images` (400 explícito) |
+| `GET /v1/models`, `POST /v1/chat/completions` (SSE, `tools`, `response_format`) | ✅ |
 | `/api/pull`, `/api/create`, `/api/delete`, `/api/copy`, `/api/push` | ❌ 501 |
 | `/api/embed`, `/api/embeddings` | ❌ 501 (GenAI tiene `TextEmbeddingPipeline`) |
 
@@ -79,6 +79,22 @@ curl localhost:11434/v1/chat/completions -d '{"model":"qwen2.5-1.5b-int4","messa
 Opciones de Ollama soportadas en `options`: `num_predict`, `temperature`, `top_p`, `top_k`, `min_p`,
 `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`.
 
+### Herramientas, salida estructurada y razonamiento
+
+- **`tools`**: se pasan a la plantilla de chat del modelo y su salida se convierte en `message.tool_calls`
+  (`arguments` como objeto), igual que Ollama. Formatos reconocidos por la plantilla: Hermes/Qwen
+  (`<tool_call>{...}</tool_call>`) y Gemma 4 (`<|tool_call>call:nombre{...}<tool_call|>`). Si el modelo responde
+  la llamada como JSON suelto (qwen2.5-coder lo hace a menudo, a veces dentro de ```json), también se acepta,
+  pero solo si toda la respuesta es ese JSON y el nombre es de una herramienta declarada. En streaming las
+  llamadas van en el fragmento en que se completan. Los turnos `assistant` con `tool_calls` y `role:"tool"`
+  (con `tool_name`) se renderizan con la plantilla. Si la plantilla no admite tools: 400
+  `"<modelo> does not support tools"`.
+- **`format`**: `"json"` o un esquema JSON; la generación se restringe con `StructuredOutputConfig` (xgrammar).
+  En OpenAI, `response_format` (`json_object` / `json_schema`).
+- **`think`**: activa/desactiva el razonamiento en plantillas que lo admiten (`enable_thinking`, p. ej. Gemma 4);
+  el razonamiento va en `message.thinking` (`reasoning_content` en OpenAI), no en `content`. En modelos sin
+  razonamiento, `think:true` da 400 `"<modelo>" does not support thinking`.
+
 ## Arquitectura
 
 ```
@@ -86,7 +102,8 @@ src/main.cpp            CLI, arranque del servidor HTTP (cpp-httplib, thread poo
 src/api.cpp             rutas /api/* (Ollama, NDJSON) y /v1/* (OpenAI, SSE)
 src/engine.cpp          ov::genai::LLMPipeline: carga perezosa, keep_alive, 1 modelo a la vez,
                         mapeo de opciones -> GenerationConfig, streaming por callback, métricas
-src/model_registry.cpp  descubrimiento de modelos (IR, GGUF, almacén de Ollama)
+src/model_registry.cpp  descubrimiento de modelos (IR, GGUF, almacén de Ollama) y lectura de la plantilla
+src/output_parser.cpp   separa en streaming contenido, razonamiento y llamadas a herramientas
 ```
 
 - Las peticiones se **serializan** (un `LLMPipeline` no es thread-safe). Para concurrencia real el siguiente

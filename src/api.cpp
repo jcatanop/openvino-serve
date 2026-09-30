@@ -107,7 +107,21 @@ GenerateRequest parse_ollama_request(const json& body, bool chat) {
     req.raw = body.value("raw", false);
     req.options = body.value("options", json::object());
     req.keep_alive = parse_keep_alive(body);
+    if (chat && body.contains("tools") && body["tools"].is_array()) req.tools = body["tools"];
+    if (body.contains("format")) req.format = body["format"];
+    // think: bool, o "low"/"medium"/"high" (gpt-oss) que aqui equivalen a activarlo.
+    if (auto it = body.find("think"); it != body.end()) {
+        if (it->is_boolean()) req.think = it->get<bool>();
+        else if (it->is_string()) req.think = !it->get<std::string>().empty() && *it != "false";
+    }
     return req;
+}
+
+std::string trim_ws(const std::string& s) {
+    const char* ws = " \t\r\n";
+    size_t a = s.find_first_not_of(ws);
+    if (a == std::string::npos) return {};
+    return s.substr(a, s.find_last_not_of(ws) - a + 1);
 }
 
 bool non_empty(const json& j, const char* key) {
@@ -119,8 +133,6 @@ bool non_empty(const json& j, const char* key) {
 
 // Devuelve el motivo si la peticion usa algo que ov-serve aun no implementa.
 std::string unsupported_fields(const json& body) {
-    if (non_empty(body, "tools")) return "does not support tools";
-    if (non_empty(body, "format")) return "does not support format (structured output) in ov-serve yet";
     if (non_empty(body, "images")) return "does not support images in ov-serve yet";
     for (auto& m : body.value("messages", json::array()))
         if (m.is_object() && non_empty(m, "images")) return "does not support images in ov-serve yet";
@@ -128,8 +140,7 @@ std::string unsupported_fields(const json& body) {
 }
 
 // Streaming NDJSON: cada linea es un objeto JSON, la ultima con "done": true.
-void handle_ollama(const httplib::Request& httpreq, httplib::Response& res, const ModelRegistry& registry,
-                   Engine& engine, bool chat) {
+void handle_ollama(const httplib::Request& httpreq, httplib::Response& res, Engine& engine, bool chat) {
     json body = json::parse(httpreq.body, nullptr, false);
     if (body.is_discarded()) return send_error(res, 400, "invalid JSON body");
 
@@ -141,9 +152,18 @@ void handle_ollama(const httplib::Request& httpreq, httplib::Response& res, cons
     auto base = [model = req.model](bool done) {
         return json{{"model", model}, {"created_at", rfc3339()}, {"done", done}};
     };
-    auto content_field = [chat](json& j, const std::string& text) {
-        if (chat) j["message"] = {{"role", "assistant"}, {"content", text}};
-        else j["response"] = text;
+    // Mensaje/respuesta estilo Ollama: thinking y tool_calls solo si hay.
+    auto content_field = [chat](json& j, const std::string& text, const std::string& thinking = {},
+                                const json& tool_calls = json::array()) {
+        if (chat) {
+            json m = {{"role", "assistant"}, {"content", text}};
+            if (!thinking.empty()) m["thinking"] = thinking;
+            if (!tool_calls.empty()) m["tool_calls"] = tool_calls;
+            j["message"] = std::move(m);
+        } else {
+            j["response"] = text;
+            if (!thinking.empty()) j["thinking"] = thinking;
+        }
     };
 
     // Peticion vacia => solo cargar/descargar el modelo (comportamiento de Ollama).
@@ -164,32 +184,43 @@ void handle_ollama(const httplib::Request& httpreq, httplib::Response& res, cons
         }
     }
 
+    // Validar modelo y capacidades antes de empezar el stream para poder devolver 404/400.
+    try {
+        engine.validate(req);
+    } catch (const ModelNotFound& e) {
+        return send_error(res, 404, e.what());
+    } catch (const Unsupported& e) {
+        return send_error(res, 400, e.what());
+    }
+
     const bool stream = body.value("stream", true);
     if (!stream) {
         try {
-            auto r = engine.generate(req, [](const std::string&) { return true; });
+            auto r = engine.generate(req, [](const StreamDelta&) { return true; });
             json j = base(true);
-            content_field(j, r.text);
+            // Con llamadas a herramientas el contenido suele ser solo espacios entre bloques.
+            std::string text = r.tool_calls.empty() ? r.text : trim_ws(r.text);
+            content_field(j, text, r.thinking, r.tool_calls);
             j["done_reason"] = r.done_reason;
             j.update(timings(r));
             if (!chat) j["context"] = json::array();
             return send_json(res, j);
         } catch (const ModelNotFound& e) {
             return send_error(res, 404, e.what());
+        } catch (const Unsupported& e) {
+            return send_error(res, 400, e.what());
         } catch (const std::exception& e) {
             return send_error(res, 500, e.what());
         }
     }
 
-    // Validar el modelo antes de empezar el stream para poder devolver 404.
-    if (!registry.find(req.model)) return send_error(res, 404, "model '" + req.model + "' not found");
     res.set_chunked_content_provider(
         "application/x-ndjson",
         [&engine, req, base, content_field, chat](size_t, httplib::DataSink& sink) {
             try {
-                auto r = engine.generate(req, [&](const std::string& chunk) {
+                auto r = engine.generate(req, [&](const StreamDelta& d) {
                     json j = base(false);
-                    content_field(j, chunk);
+                    content_field(j, d.content, d.thinking, d.tool_calls);
                     std::string line = j.dump() + "\n";
                     return sink.is_writable() && sink.write(line.data(), line.size());
                 });
@@ -244,6 +275,14 @@ GenerateRequest parse_openai_request(const json& body) {
     if (body.contains("frequency_penalty")) o["frequency_penalty"] = body["frequency_penalty"];
     for (const char* k : {"max_completion_tokens", "max_tokens"})
         if (body.contains(k) && body[k].is_number_integer()) o["num_predict"] = body[k];
+    if (body.contains("tools") && body["tools"].is_array()) req.tools = body["tools"];
+    // response_format: {"type":"json_object"} o {"type":"json_schema","json_schema":{"schema":{..}}}
+    if (auto it = body.find("response_format"); it != body.end() && it->is_object()) {
+        std::string type = it->value("type", "");
+        if (type == "json_object") req.format = "json";
+        else if (type == "json_schema" && it->contains("json_schema"))
+            req.format = (*it)["json_schema"].value("schema", json::object());
+    }
     return req;
 }
 
@@ -251,38 +290,64 @@ void handle_openai_chat(const httplib::Request& httpreq, httplib::Response& res,
     json body = json::parse(httpreq.body, nullptr, false);
     if (body.is_discarded()) return send_error(res, 400, "invalid JSON body");
     GenerateRequest req = parse_openai_request(body);
-    if (non_empty(body, "tools"))
-        return send_json(res, json{{"error", {{"message", req.model + " does not support tools"}, {"type", "invalid_request_error"}}}}, 400);
     if (req.model.empty()) return send_error(res, 400, "model is required");
+    try {
+        engine.validate(req);
+    } catch (const ModelNotFound& e) {
+        return send_json(res, json{{"error", {{"message", e.what()}, {"type", "not_found_error"}}}}, 404);
+    } catch (const Unsupported& e) {
+        return send_json(res, json{{"error", {{"message", e.what()}, {"type", "invalid_request_error"}}}}, 400);
+    }
 
     const std::string id = random_id("chatcmpl-");
     const int64_t created = std::chrono::duration_cast<std::chrono::seconds>(
                                 std::chrono::system_clock::now().time_since_epoch()).count();
-    auto finish = [](const std::string& reason) { return reason == "length" ? "length" : "stop"; };
+    auto finish = [](const GenerateResult& r) {
+        return !r.tool_calls.empty() ? "tool_calls" : r.done_reason == "length" ? "length" : "stop";
+    };
+    // tool_calls de Ollama -> OpenAI: id, type y arguments como cadena JSON.
+    auto openai_calls = [](const json& calls, size_t first_index = 0) {
+        json out = json::array();
+        for (size_t i = 0; i < calls.size(); ++i)
+            out.push_back({{"index", first_index + i},
+                           {"id", random_id("call_")},
+                           {"type", "function"},
+                           {"function", {{"name", calls[i]["function"]["name"]},
+                                         {"arguments", calls[i]["function"]["arguments"].dump()}}}});
+        return out;
+    };
 
     if (!body.value("stream", false)) {
         try {
-            auto r = engine.generate(req, [](const std::string&) { return true; });
+            auto r = engine.generate(req, [](const StreamDelta&) { return true; });
+            json msg = {{"role", "assistant"}, {"content", r.tool_calls.empty() ? r.text : trim_ws(r.text)}};
+            if (!r.thinking.empty()) msg["reasoning_content"] = r.thinking;
+            if (!r.tool_calls.empty()) {
+                msg["tool_calls"] = openai_calls(r.tool_calls);
+                for (auto& c : msg["tool_calls"]) c.erase("index");
+            }
             json j = {{"id", id},
                       {"object", "chat.completion"},
                       {"created", created},
                       {"model", req.model},
                       {"choices", json::array({{{"index", 0},
-                                                {"message", {{"role", "assistant"}, {"content", r.text}}},
-                                                {"finish_reason", finish(r.done_reason)}}})},
+                                                {"message", msg},
+                                                {"finish_reason", finish(r)}}})},
                       {"usage", {{"prompt_tokens", r.prompt_eval_count},
                                  {"completion_tokens", r.eval_count},
                                  {"total_tokens", r.prompt_eval_count + r.eval_count}}}};
             return send_json(res, j);
         } catch (const ModelNotFound& e) {
             return send_json(res, json{{"error", {{"message", e.what()}, {"type", "not_found_error"}}}}, 404);
+        } catch (const Unsupported& e) {
+            return send_json(res, json{{"error", {{"message", e.what()}, {"type", "invalid_request_error"}}}}, 400);
         } catch (const std::exception& e) {
             return send_json(res, json{{"error", {{"message", e.what()}, {"type", "api_error"}}}}, 500);
         }
     }
 
     res.set_chunked_content_provider(
-        "text/event-stream", [&engine, req, id, created, finish](size_t, httplib::DataSink& sink) {
+        "text/event-stream", [&engine, req, id, created, finish, openai_calls](size_t, httplib::DataSink& sink) {
             auto chunk_json = [&](const json& delta, const json& finish_reason) {
                 return json{{"id", id},
                             {"object", "chat.completion.chunk"},
@@ -297,8 +362,18 @@ void handle_openai_chat(const httplib::Request& httpreq, httplib::Response& res,
             };
             try {
                 send(chunk_json({{"role", "assistant"}, {"content", ""}}, nullptr));
-                auto r = engine.generate(req, [&](const std::string& c) { return send(chunk_json({{"content", c}}, nullptr)); });
-                send(chunk_json(json::object(), finish(r.done_reason)));
+                size_t n_calls = 0;
+                auto r = engine.generate(req, [&](const StreamDelta& d) {
+                    json delta = json::object();
+                    if (!d.content.empty()) delta["content"] = d.content;
+                    if (!d.thinking.empty()) delta["reasoning_content"] = d.thinking;
+                    if (!d.tool_calls.empty()) {
+                        delta["tool_calls"] = openai_calls(d.tool_calls, n_calls);
+                        n_calls += d.tool_calls.size();
+                    }
+                    return send(chunk_json(delta, nullptr));
+                });
+                send(chunk_json(json::object(), finish(r)));
             } catch (const std::exception& e) {
                 send(json{{"error", {{"message", e.what()}}}});
             }
@@ -362,11 +437,11 @@ void register_routes(httplib::Server& srv, const ModelRegistry& registry, Engine
                             {"modified_at", rfc3339(modified)}});
     });
 
-    srv.Post("/api/generate", [&registry, &engine](const httplib::Request& req, httplib::Response& res) {
-        handle_ollama(req, res, registry, engine, false);
+    srv.Post("/api/generate", [&engine](const httplib::Request& req, httplib::Response& res) {
+        handle_ollama(req, res, engine, false);
     });
-    srv.Post("/api/chat", [&registry, &engine](const httplib::Request& req, httplib::Response& res) {
-        handle_ollama(req, res, registry, engine, true);
+    srv.Post("/api/chat", [&engine](const httplib::Request& req, httplib::Response& res) {
+        handle_ollama(req, res, engine, true);
     });
 
     for (const char* path : {"/api/pull", "/api/push", "/api/create", "/api/copy", "/api/embed", "/api/embeddings"}) {

@@ -11,6 +11,34 @@ namespace ovs {
 
 const char* format_name(ModelFormat f) { return f == ModelFormat::GGUF ? "gguf" : "openvino"; }
 
+// chat_template puede ser una cadena o una lista [{"name":"default","template":...}, ...].
+static std::string template_from(const json& v) {
+    if (v.is_string()) return v.get<std::string>();
+    if (v.is_array()) {
+        std::string first;
+        for (auto& t : v) {
+            if (!t.is_object() || !t.contains("template") || !t["template"].is_string()) continue;
+            if (first.empty()) first = t["template"];
+            if (t.value("name", "") == "default") return t["template"];
+        }
+        return first;
+    }
+    return {};
+}
+
+std::string read_chat_template(const ModelInfo& m) {
+    if (m.format != ModelFormat::OpenVINO_IR) return {};
+    for (const char* file : {"tokenizer_config.json", "processor_config.json", "chat_template.json"}) {
+        std::ifstream f(m.path / file);
+        if (!f) continue;
+        auto j = json::parse(f, nullptr, false);
+        if (j.is_discarded() || !j.contains("chat_template")) continue;
+        if (auto t = template_from(j["chat_template"]); !t.empty()) return t;
+    }
+    std::ifstream f(m.path / "chat_template.jinja");
+    return f ? std::string(std::istreambuf_iterator<char>(f), {}) : std::string();
+}
+
 ModelRegistry::ModelRegistry(fs::path models_dir, std::optional<fs::path> ollama_dir)
     : models_dir_(std::move(models_dir)), ollama_dir_(std::move(ollama_dir)) {}
 

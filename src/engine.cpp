@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <openvino/genai/llm_pipeline.hpp>
+#include <openvino/genai/text_streamer.hpp>
 #include <openvino/genai/visual_language/pipeline.hpp>
 
 #include "util.hpp"
@@ -67,6 +68,7 @@ int64_t Engine::ensure_loaded(const ModelInfo& info) {
     if (info.vlm) vlm_ = std::make_unique<ov::genai::VLMPipeline>(info.path, cfg_.device, props);
     else pipe_ = std::make_unique<ov::genai::LLMPipeline>(gguf_link(info), cfg_.device, props);
     auto t1 = steady::now();
+    traits_ = analyze_template(vlm_ ? vlm_->get_tokenizer().get_chat_template() : pipe_->get_tokenizer().get_chat_template());
     std::cerr << "[engine] cargado en " << ns_between(t0, t1) / 1'000'000 << " ms\n";
 
     std::lock_guard s(state_mtx_);
@@ -112,13 +114,31 @@ static ov::genai::GenerationConfig make_config(ov::genai::GenerationConfig cfg, 
     return cfg;
 }
 
-// Ollama permite content como string; solo pasamos role/content (y tool_calls si existen) a la plantilla.
+// Mensajes de Ollama -> ChatHistory de GenAI. Ademas de role/content se pasan:
+//  - tool_calls del asistente, con arguments como objeto (lo exigen algunas plantillas),
+//  - el nombre de la herramienta en los mensajes role:"tool" (Ollama usa tool_name; las plantillas, name).
 static ov::genai::ChatHistory to_history(const json& messages, const std::string& system) {
     json msgs = json::array();
     bool has_system = false;
     for (auto& m : messages) {
-        json out = {{"role", m.value("role", "user")}, {"content", m.value("content", "")}};
-        if (m.contains("tool_calls")) out["tool_calls"] = m["tool_calls"];
+        const json& c = m.contains("content") && !m["content"].is_null() ? m["content"] : json("");
+        json out = {{"role", m.value("role", "user")}, {"content", c}};
+        if (m.contains("tool_calls") && m["tool_calls"].is_array() && !m["tool_calls"].empty()) {
+            json calls = m["tool_calls"];
+            for (auto& tc : calls) {
+                if (!tc.contains("function")) continue;
+                auto& fn = tc["function"];
+                if (fn.contains("arguments") && fn["arguments"].is_string()) {
+                    auto parsed = json::parse(fn["arguments"].get<std::string>(), nullptr, false);
+                    fn["arguments"] = parsed.is_discarded() ? json::object() : parsed;
+                }
+                if (!tc.contains("type")) tc["type"] = "function";
+            }
+            out["tool_calls"] = calls;
+        }
+        for (const char* k : {"tool_name", "name"})
+            if (m.contains(k) && m[k].is_string()) out["name"] = m[k];
+        if (m.contains("tool_call_id")) out["tool_call_id"] = m["tool_call_id"];
         has_system |= out["role"] == "system";
         msgs.push_back(std::move(out));
     }
@@ -126,33 +146,99 @@ static ov::genai::ChatHistory to_history(const json& messages, const std::string
     return ov::genai::ChatHistory(ov::genai::JsonContainer::from_json_string(msgs.dump()));
 }
 
-GenerateResult Engine::generate(const GenerateRequest& req, const ChunkCallback& on_chunk) {
+static bool has_format(const json& f) { return !f.is_null() && !(f.is_string() && f.get<std::string>().empty()); }
+
+// format de Ollama: "json" (cualquier objeto JSON) o un esquema JSON.
+static void apply_format(ov::genai::GenerationConfig& cfg, const json& format, const std::string& model) {
+    if (!has_format(format)) return;
+    ov::genai::StructuredOutputConfig so;
+    if (format.is_string() && format.get<std::string>() == "json") so.json_schema = R"({"type":"object"})";
+    else if (format.is_object()) so.json_schema = format.dump();
+    else throw Unsupported("invalid format for " + model + ": expected \"json\" or a JSON schema");
+    cfg.structured_output_config = so;
+}
+
+static bool uses_tools(const GenerateRequest& req) {
+    return req.chat && req.tools.is_array() && !req.tools.empty();
+}
+
+static void check_traits(const GenerateRequest& req, const TemplateTraits& t) {
+    if (uses_tools(req) && t.tools == ToolFormat::None) throw Unsupported(req.model + " does not support tools");
+    if (req.think.value_or(false) && !t.thinking) throw Unsupported("\"" + req.model + "\" does not support thinking");
+}
+
+void Engine::validate(const GenerateRequest& req) const {
     auto info = registry_.find(req.model);
     if (!info) throw ModelNotFound("model '" + req.model + "' not found");
+    // Con la plantilla en disco se evita cargar un modelo en balde; los GGUF se comprueban al cargar.
+    if (auto tpl = read_chat_template(*info); !tpl.empty()) check_traits(req, analyze_template(tpl));
+}
+
+GenerateResult Engine::generate(const GenerateRequest& req, const ChunkCallback& on_chunk) {
+    validate(req);
+    auto info = registry_.find(req.model);
+    if (!info) throw ModelNotFound("model '" + req.model + "' not found");
+    const bool use_tools = uses_tools(req);
 
     std::lock_guard g(mtx_);
     auto t_start = steady::now();
     GenerateResult r;
     r.load_duration = ensure_loaded(*info);
+    check_traits(req, traits_);
 
-    auto streamer = [&](std::string chunk) {
-        return on_chunk(chunk) ? ov::genai::StreamingStatus::RUNNING : ov::genai::StreamingStatus::STOP;
+    // La salida pasa por OutputParser: separa razonamiento y llamadas a herramientas del contenido.
+    OutputParser parser(traits_, use_tools);
+    if (use_tools) {
+        std::vector<std::string> names;
+        for (auto& t : req.tools)
+            if (t.contains("function") && t["function"].contains("name")) names.push_back(t["function"]["name"]);
+        parser.set_tool_names(std::move(names));
+    }
+    const bool keep_thinking = req.think.value_or(true);
+    auto emit = [&](const OutputParser::Delta& d) {
+        StreamDelta sd;
+        sd.content = d.content;
+        if (keep_thinking) sd.thinking = d.thinking;
+        sd.tool_calls = parser.take_new_tool_calls();
+        r.text += sd.content;
+        r.thinking += sd.thinking;
+        if (sd.content.empty() && sd.thinking.empty() && sd.tool_calls.empty()) return true;
+        return on_chunk(sd);
     };
+    auto callback = [&](std::string chunk) {
+        return emit(parser.feed(chunk)) ? ov::genai::StreamingStatus::RUNNING : ov::genai::StreamingStatus::STOP;
+    };
+
     // LLMPipeline y VLMPipeline comparten la forma de generate(); VLM recibe ademas la lista de imagenes.
     // Las metricas se leen aqui porque VLMDecodedResults redefine perf_metrics.
     auto run = [&](auto& p, auto&&... images) {
         auto cfg = make_config(p.get_generation_config(), req.options, cfg_.default_num_predict);
+        apply_format(cfg, req.format, req.model);
+        // Si las marcas (<|tool_call>, <|channel>...) son tokens especiales hay que conservarlas al decodificar.
+        ov::genai::StreamerVariant streamer;
+        if (traits_.needs_special_tokens)
+            streamer = std::make_shared<ov::genai::TextStreamer>(p.get_tokenizer(), callback,
+                                                                 ov::AnyMap{ov::genai::skip_special_tokens(false)});
+        else streamer = std::function<ov::genai::StreamingStatus(std::string)>(callback);
+
+        auto chat_history = [&](const json& msgs) {
+            auto h = to_history(msgs, req.system);
+            if (use_tools) h.set_tools(ov::genai::JsonContainer::from_json_string(req.tools.dump()));
+            if (req.think && traits_.thinking)
+                h.set_extra_context(ov::genai::JsonContainer::from_json_string(
+                    json{{"enable_thinking", *req.think}}.dump()));
+            return h;
+        };
         auto res = [&] {
-            if (req.chat) return p.generate(to_history(req.messages, req.system), images..., cfg, streamer);
+            if (req.chat) return p.generate(chat_history(req.messages), images..., cfg, streamer);
             if (req.raw) {
                 cfg.apply_chat_template = false;
                 return p.generate(req.prompt, images..., cfg, streamer);
             }
             json msgs = json::array({{{"role", "user"}, {"content", req.prompt}}});
-            return p.generate(to_history(msgs, req.system), images..., cfg, streamer);
+            return p.generate(chat_history(msgs), images..., cfg, streamer);
         }();
 
-        if (!res.texts.empty()) r.text = res.texts[0];
         if (!res.finish_reasons.empty() && res.finish_reasons[0] == ov::genai::GenerationFinishReason::LENGTH)
             r.done_reason = "length";
         auto& pm = res.perf_metrics;
@@ -165,6 +251,8 @@ GenerateResult Engine::generate(const GenerateRequest& req, const ChunkCallback&
     };
     if (vlm_) run(*vlm_, std::vector<ov::Tensor>{});
     else run(*pipe_);
+    emit(parser.finish());
+    r.tool_calls = parser.tool_calls();
 
     r.total_duration = ns_between(t_start, steady::now());
 

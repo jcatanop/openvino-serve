@@ -12,6 +12,7 @@
 #include <thread>
 
 #include "model_registry.hpp"
+#include "output_parser.hpp"
 
 namespace ov::genai {
 class LLMPipeline;
@@ -35,11 +36,16 @@ struct GenerateRequest {
     std::string system;
     bool raw = false;                                   // sin plantilla de chat
     nlohmann::json options = nlohmann::json::object();  // opciones estilo Ollama
+    nlohmann::json tools = nlohmann::json::array();     // definiciones de herramientas (/api/chat)
+    nlohmann::json format;                              // "json" o un esquema JSON (salida estructurada)
+    std::optional<bool> think;                          // razonamiento: activarlo/desactivarlo
     std::optional<std::chrono::seconds> keep_alive;     // <0 = nunca descargar
 };
 
 struct GenerateResult {
-    std::string text;
+    std::string text;                                   // contenido sin razonamiento ni llamadas
+    std::string thinking;
+    nlohmann::json tool_calls = nlohmann::json::array(); // [{"function":{"name":..,"arguments":{..}}}]
     std::string done_reason = "stop";
     size_t prompt_eval_count = 0;
     size_t eval_count = 0;
@@ -59,17 +65,33 @@ class ModelNotFound : public std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// La peticion pide algo que el modelo no admite (tools, thinking...): la API responde 400.
+class Unsupported : public std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+// Fragmento de salida en streaming: texto, razonamiento y llamadas a herramientas ya completas.
+struct StreamDelta {
+    std::string content;
+    std::string thinking;
+    nlohmann::json tool_calls = nlohmann::json::array();
+};
+
 // Mantiene como maximo un modelo cargado (como Ollama con OLLAMA_MAX_LOADED_MODELS=1)
 // y serializa las peticiones: LLMPipeline no es thread-safe.
 class Engine {
 public:
-    // Recibe cada fragmento de texto generado; devolver false cancela la generacion.
-    using ChunkCallback = std::function<bool(const std::string&)>;
+    // Recibe cada fragmento generado; devolver false cancela la generacion.
+    using ChunkCallback = std::function<bool(const StreamDelta&)>;
 
     Engine(const ModelRegistry& registry, EngineConfig cfg);
     ~Engine();
 
     GenerateResult generate(const GenerateRequest& req, const ChunkCallback& on_chunk);
+
+    // Comprueba modelo y capacidades sin cargarlo (ModelNotFound / Unsupported). Sirve para
+    // responder 404/400 antes de empezar un stream; generate() vuelve a comprobarlo tras cargar.
+    void validate(const GenerateRequest& req) const;
 
     // Carga (o descarga si keep_alive == 0) sin generar. Devuelve load_duration en ns.
     int64_t load_only(const std::string& model, std::optional<std::chrono::seconds> keep_alive);
@@ -95,6 +117,7 @@ private:
     std::unique_ptr<ov::genai::LLMPipeline> pipe_;  // modelos de texto
     std::unique_ptr<ov::genai::VLMPipeline> vlm_;   // modelos multimodales (por ahora solo texto)
     std::optional<LoadedModelInfo> current_;
+    TemplateTraits traits_;  // capacidades de la plantilla del modelo cargado
 
     std::atomic<bool> stop_{false};
     std::condition_variable reaper_cv_;

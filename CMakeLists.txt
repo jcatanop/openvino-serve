@@ -34,6 +34,7 @@ add_executable(ov-serve
   src/engine.cpp
   src/api.cpp
   src/util.cpp
+  src/output_parser.cpp
   src/banner.cpp)
 
 # Version: la fuente unica es project(VERSION ...). El commit de git se actualiza en cada build.
