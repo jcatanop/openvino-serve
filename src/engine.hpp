@@ -80,13 +80,17 @@ public:
 private:
     int64_t ensure_loaded(const ModelInfo& info);  // requiere mtx_
     std::filesystem::path gguf_link(const ModelInfo& info) const;
+    void clear_model();  // requiere mtx_
     void touch(std::optional<std::chrono::seconds> keep_alive);  // requiere mtx_
     void reaper_loop();
 
     const ModelRegistry& registry_;
     EngineConfig cfg_;
 
+    // mtx_ serializa carga/generacion; state_mtx_ protege current_ para que /api/ps no espere a generate().
+    // Escrituras de current_ requieren ambos; lecturas bastan con cualquiera de los dos.
     mutable std::mutex mtx_;
+    mutable std::mutex state_mtx_;
     std::unique_ptr<ov::genai::LLMPipeline> pipe_;
     std::optional<LoadedModelInfo> current_;
 

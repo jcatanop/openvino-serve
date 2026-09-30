@@ -28,10 +28,15 @@ void Engine::reaper_loop() {
         std::lock_guard g(mtx_);
         if (current_ && !current_->never_expires && std::chrono::system_clock::now() >= current_->expires_at) {
             std::cerr << "[engine] keep_alive vencido, descargando " << current_->model.name << "\n";
-            pipe_.reset();
-            current_.reset();
+            clear_model();
         }
     }
+}
+
+void Engine::clear_model() {
+    pipe_.reset();
+    std::lock_guard s(state_mtx_);
+    current_.reset();
 }
 
 // GenAI reconoce los GGUF por la extension; los blobs de Ollama no la tienen,
@@ -50,8 +55,7 @@ std::filesystem::path Engine::gguf_link(const ModelInfo& info) const {
 int64_t Engine::ensure_loaded(const ModelInfo& info) {
     if (current_ && current_->model.name == info.name && pipe_) return 0;
 
-    pipe_.reset();
-    current_.reset();
+    clear_model();
 
     std::cerr << "[engine] cargando " << info.name << " (" << format_name(info.format) << ") en " << cfg_.device
               << " desde " << info.path << "\n";
@@ -62,6 +66,7 @@ int64_t Engine::ensure_loaded(const ModelInfo& info) {
     auto t1 = steady::now();
     std::cerr << "[engine] cargado en " << ns_between(t0, t1) / 1'000'000 << " ms\n";
 
+    std::lock_guard s(state_mtx_);
     current_ = LoadedModelInfo{info, {}, false};
     return ns_between(t0, t1);
 }
@@ -69,12 +74,10 @@ int64_t Engine::ensure_loaded(const ModelInfo& info) {
 void Engine::touch(std::optional<std::chrono::seconds> keep_alive) {
     if (!current_) return;
     auto ka = keep_alive.value_or(cfg_.default_keep_alive);
+    if (ka.count() == 0) return clear_model();
+    std::lock_guard s(state_mtx_);
     current_->never_expires = ka.count() < 0;
     current_->expires_at = std::chrono::system_clock::now() + ka;
-    if (ka.count() == 0) {
-        pipe_.reset();
-        current_.reset();
-    }
 }
 
 static ov::genai::GenerationConfig make_config(ov::genai::GenerationConfig cfg, const json& o,
@@ -167,10 +170,7 @@ int64_t Engine::load_only(const std::string& model, std::optional<std::chrono::s
     if (!info) throw ModelNotFound("model '" + model + "' not found");
     std::lock_guard g(mtx_);
     if (keep_alive && keep_alive->count() == 0) {
-        if (current_ && current_->model.name == info->name) {
-            pipe_.reset();
-            current_.reset();
-        }
+        if (current_ && current_->model.name == info->name) clear_model();
         return 0;
     }
     auto ns = ensure_loaded(*info);
@@ -180,14 +180,11 @@ int64_t Engine::load_only(const std::string& model, std::optional<std::chrono::s
 
 void Engine::unload(const std::string& model) {
     std::lock_guard g(mtx_);
-    if (current_ && current_->model.name == ModelRegistry::normalize(model)) {
-        pipe_.reset();
-        current_.reset();
-    }
+    if (current_ && current_->model.name == ModelRegistry::normalize(model)) clear_model();
 }
 
 std::optional<LoadedModelInfo> Engine::loaded() const {
-    std::lock_guard g(mtx_);
+    std::lock_guard s(state_mtx_);
     return current_;
 }
 
