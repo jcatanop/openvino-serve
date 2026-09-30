@@ -1,7 +1,10 @@
 #include "engine.hpp"
 
+#include <cmath>
+#include <fstream>
 #include <iostream>
 #include <openvino/genai/llm_pipeline.hpp>
+#include <openvino/genai/rag/text_embedding_pipeline.hpp>
 #include <openvino/genai/text_streamer.hpp>
 #include <openvino/genai/visual_language/pipeline.hpp>
 
@@ -27,12 +30,73 @@ void Engine::reaper_loop() {
     std::unique_lock lk(reaper_mtx_);
     while (!stop_) {
         reaper_cv_.wait_for(lk, std::chrono::seconds(1));
-        std::lock_guard g(mtx_);
-        if (current_ && !current_->never_expires && std::chrono::system_clock::now() >= current_->expires_at) {
-            std::cerr << "[engine] keep_alive vencido, descargando " << current_->model.name << "\n";
-            clear_model();
+        auto expired = [](const std::optional<LoadedModelInfo>& m) {
+            return m && !m->never_expires && std::chrono::system_clock::now() >= m->expires_at;
+        };
+        {
+            std::lock_guard g(mtx_);
+            if (expired(current_)) {
+                std::cerr << "[engine] keep_alive vencido, descargando " << current_->model.name << "\n";
+                clear_model();
+            }
+        }
+        std::lock_guard g(emb_mtx_);
+        if (expired(emb_current_)) {
+            std::cerr << "[engine] keep_alive vencido, descargando " << emb_current_->model.name << "\n";
+            clear_embedder();
         }
     }
+}
+
+void Engine::clear_embedder() {
+    emb_.reset();
+    emb_tok_.reset();
+    std::lock_guard s(state_mtx_);
+    emb_current_.reset();
+}
+
+// Pooling segun la arquitectura: los modelos decoder (Qwen3-Embedding, gte-Qwen...) usan el ultimo token
+// con relleno a la izquierda; los encoder (BERT, XLM-R...) CLS o media si 1_Pooling/config.json lo dice.
+static ov::genai::TextEmbeddingPipeline::Config embedding_config(const ModelInfo& info, size_t& max_len) {
+    ov::genai::TextEmbeddingPipeline::Config c;
+    c.normalize = true;
+    json cfg;
+    if (std::ifstream f(info.path / "config.json"); f) cfg = json::parse(f, nullptr, false);
+    if (cfg.is_discarded() || !cfg.is_object()) cfg = json::object();
+    const std::string type = cfg.value("model_type", "");
+    const bool decoder = type.rfind("qwen", 0) == 0 || type.rfind("llama", 0) == 0 || type.rfind("mistral", 0) == 0 ||
+                         type.rfind("gemma", 0) == 0;
+    if (decoder) {
+        c.pooling_type = ov::genai::TextEmbeddingPipeline::PoolingType::LAST_TOKEN;
+        c.padding_side = "left";
+    } else if (std::ifstream f(info.path / "1_Pooling" / "config.json"); f) {
+        auto pool = json::parse(f, nullptr, false);
+        if (!pool.is_discarded() && pool.value("pooling_mode_mean_tokens", false))
+            c.pooling_type = ov::genai::TextEmbeddingPipeline::PoolingType::MEAN;
+    }
+    // Contexto del modelo, con tope para que una entrada enorme no se coma la RAM en CPU.
+    max_len = cfg.value("max_position_embeddings", size_t{512});
+    max_len = std::min<size_t>(max_len, 8192);
+    c.max_length = max_len;
+    return c;
+}
+
+int64_t Engine::ensure_embedder(const ModelInfo& info) {
+    if (emb_current_ && emb_current_->model.name == info.name && emb_) return 0;
+    clear_embedder();
+    std::cerr << "[engine] cargando " << info.name << " (openvino, embedding) en " << cfg_.device << " desde "
+              << info.path << "\n";
+    auto t0 = steady::now();
+    ov::AnyMap props;
+    if (!cfg_.cache_dir.empty()) props[ov::cache_dir.name()] = cfg_.cache_dir;
+    auto config = embedding_config(info, emb_max_len_);
+    emb_ = std::make_unique<ov::genai::TextEmbeddingPipeline>(info.path, cfg_.device, config, props);
+    emb_tok_ = std::make_unique<ov::genai::Tokenizer>(info.path);
+    auto t1 = steady::now();
+    std::cerr << "[engine] cargado en " << ns_between(t0, t1) / 1'000'000 << " ms\n";
+    std::lock_guard s(state_mtx_);
+    emb_current_ = LoadedModelInfo{info, {}, false};
+    return ns_between(t0, t1);
 }
 
 void Engine::clear_model() {
@@ -83,6 +147,15 @@ void Engine::touch(std::optional<std::chrono::seconds> keep_alive) {
     std::lock_guard s(state_mtx_);
     current_->never_expires = ka.count() < 0;
     current_->expires_at = std::chrono::system_clock::now() + ka;
+}
+
+void Engine::touch_embedder(std::optional<std::chrono::seconds> keep_alive) {
+    if (!emb_current_) return;
+    auto ka = keep_alive.value_or(cfg_.default_keep_alive);
+    if (ka.count() == 0) return clear_embedder();
+    std::lock_guard s(state_mtx_);
+    emb_current_->never_expires = ka.count() < 0;
+    emb_current_->expires_at = std::chrono::system_clock::now() + ka;
 }
 
 static ov::genai::GenerationConfig make_config(ov::genai::GenerationConfig cfg, const json& o,
@@ -172,6 +245,8 @@ static bool has_images(const GenerateRequest& req) { return !req.images.empty() 
 void Engine::validate(const GenerateRequest& req) const {
     auto info = registry_.find(req.model);
     if (!info) throw ModelNotFound("model '" + req.model + "' not found");
+    if (info->embedding)
+        throw Unsupported("\"" + req.model + "\" does not support " + (req.chat ? "chat" : "generate"));
     if (has_images(req) && !info->vlm) throw Unsupported(req.model + " does not support images");
     // Con la plantilla en disco se evita cargar un modelo en balde; los GGUF se comprueban al cargar.
     if (auto tpl = read_chat_template(*info); !tpl.empty()) check_traits(req, analyze_template(tpl));
@@ -263,9 +338,52 @@ GenerateResult Engine::generate(const GenerateRequest& req, const ChunkCallback&
     return r;
 }
 
+EmbedResult Engine::embed(const EmbedRequest& req) {
+    auto info = registry_.find(req.model);
+    if (!info) throw ModelNotFound("model '" + req.model + "' not found");
+    if (!info->embedding) throw Unsupported("\"" + req.model + "\" does not support embeddings");
+
+    std::lock_guard g(emb_mtx_);
+    auto t_start = steady::now();
+    EmbedResult r;
+    r.load_duration = ensure_embedder(*info);
+    if (!req.input.empty()) {
+        // Contar tokens (prompt_eval_count) y, sin truncate, rechazar lo que no cabe, como Ollama.
+        for (auto& text : req.input) {
+            auto ids = emb_tok_->encode(text).input_ids;
+            size_t n = ids.get_shape().size() > 1 ? ids.get_shape()[1] : ids.get_size();
+            if (!req.truncate && n > emb_max_len_) throw Unsupported("input length exceeds maximum context length");
+            r.prompt_eval_count += std::min(n, emb_max_len_);
+        }
+        auto res = emb_->embed_documents(req.input);
+        r.embeddings = std::get<std::vector<std::vector<float>>>(res);
+        if (req.dimensions && *req.dimensions > 0)
+            for (auto& v : r.embeddings) {
+                if (v.size() > *req.dimensions) v.resize(*req.dimensions);
+                double norm = 0;
+                for (float x : v) norm += double(x) * x;
+                if (norm > 0)
+                    for (float& x : v) x = static_cast<float>(x / std::sqrt(norm));
+            }
+    }
+    r.total_duration = ns_between(t_start, steady::now());
+    touch_embedder(req.keep_alive);
+    return r;
+}
+
 int64_t Engine::load_only(const std::string& model, std::optional<std::chrono::seconds> keep_alive) {
     auto info = registry_.find(model);
     if (!info) throw ModelNotFound("model '" + model + "' not found");
+    if (info->embedding) {
+        std::lock_guard g(emb_mtx_);
+        if (keep_alive && keep_alive->count() == 0) {
+            if (emb_current_ && emb_current_->model.name == info->name) clear_embedder();
+            return 0;
+        }
+        auto ns = ensure_embedder(*info);
+        touch_embedder(keep_alive);
+        return ns;
+    }
     std::lock_guard g(mtx_);
     if (keep_alive && keep_alive->count() == 0) {
         if (current_ && current_->model.name == info->name) clear_model();
@@ -277,13 +395,21 @@ int64_t Engine::load_only(const std::string& model, std::optional<std::chrono::s
 }
 
 void Engine::unload(const std::string& model) {
-    std::lock_guard g(mtx_);
-    if (current_ && current_->model.name == ModelRegistry::normalize(model)) clear_model();
+    const auto name = ModelRegistry::normalize(model);
+    {
+        std::lock_guard g(mtx_);
+        if (current_ && current_->model.name == name) clear_model();
+    }
+    std::lock_guard g(emb_mtx_);
+    if (emb_current_ && emb_current_->model.name == name) clear_embedder();
 }
 
-std::optional<LoadedModelInfo> Engine::loaded() const {
+std::vector<LoadedModelInfo> Engine::loaded() const {
     std::lock_guard s(state_mtx_);
-    return current_;
+    std::vector<LoadedModelInfo> out;
+    if (current_) out.push_back(*current_);
+    if (emb_current_) out.push_back(*emb_current_);
+    return out;
 }
 
 }  // namespace ovs

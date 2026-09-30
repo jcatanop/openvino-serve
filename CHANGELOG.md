@@ -3,6 +3,18 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versionado [SemVer](https://semver.org/lang/es/).
 La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` en `CMakeLists.txt`.
 
+## [Sin publicar]
+
+### Añadido
+- Embeddings: `POST /api/embed` (`input` cadena o lista, `truncate`, `dimensions`, `keep_alive`), la API antigua
+  `/api/embeddings` y `/v1/embeddings` de OpenAI, con `TextEmbeddingPipeline`. Los modelos de embeddings se
+  detectan solos, declaran `capabilities: ["embedding"]` y se cargan en un hueco propio, a la vez que el de chat.
+  `/api/ps` lista los dos. `model_info` incluye `<arquitectura>.embedding_length`.
+- Modelo recomendado: `qwen3-embedding:0.6b` (`OpenVINO/Qwen3-Embedding-0.6B-int8-ov`, multilingüe).
+
+### Corregido
+- Cuerpos de más de 8 KB enviados con `curl -d` (Content-Type `application/x-www-form-urlencoded`) daban 413.
+
 ## [0.2.0] - 2026-09-30
 
 Compatibilidad con Ollama para agentes: herramientas, salida estructurada, razonamiento y visión.

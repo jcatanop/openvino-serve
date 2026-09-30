@@ -19,6 +19,8 @@
 namespace ov::genai {
 class LLMPipeline;
 class VLMPipeline;
+class TextEmbeddingPipeline;
+class Tokenizer;
 }
 
 namespace ovs {
@@ -59,6 +61,21 @@ struct GenerateResult {
     int64_t total_duration = 0;        // ns
 };
 
+struct EmbedRequest {
+    std::string model;
+    std::vector<std::string> input;
+    bool truncate = true;                           // false: error si una entrada no cabe en el contexto
+    std::optional<size_t> dimensions;               // recortar (Matryoshka) y renormalizar
+    std::optional<std::chrono::seconds> keep_alive;
+};
+
+struct EmbedResult {
+    std::vector<std::vector<float>> embeddings;
+    size_t prompt_eval_count = 0;
+    int64_t load_duration = 0;   // ns
+    int64_t total_duration = 0;  // ns
+};
+
 struct LoadedModelInfo {
     ModelInfo model;
     std::chrono::system_clock::time_point expires_at;
@@ -97,18 +114,25 @@ public:
     // responder 404/400 antes de empezar un stream; generate() vuelve a comprobarlo tras cargar.
     void validate(const GenerateRequest& req) const;
 
+    // Embeddings con el modelo de embeddings, que ocupa su propio hueco: puede estar cargado a la vez
+    // que el de chat (un RAG no obliga a recargar el LLM) y tiene su propio keep_alive.
+    EmbedResult embed(const EmbedRequest& req);
+
     // Carga (o descarga si keep_alive == 0) sin generar. Devuelve load_duration en ns.
     int64_t load_only(const std::string& model, std::optional<std::chrono::seconds> keep_alive);
     void unload(const std::string& model);
 
-    std::optional<LoadedModelInfo> loaded() const;
+    std::vector<LoadedModelInfo> loaded() const;
     const EngineConfig& config() const { return cfg_; }
 
 private:
     int64_t ensure_loaded(const ModelInfo& info);  // requiere mtx_
+    int64_t ensure_embedder(const ModelInfo& info);  // requiere emb_mtx_
+    void clear_embedder();                          // requiere emb_mtx_
     std::filesystem::path gguf_link(const ModelInfo& info) const;
     void clear_model();  // requiere mtx_
     void touch(std::optional<std::chrono::seconds> keep_alive);  // requiere mtx_
+    void touch_embedder(std::optional<std::chrono::seconds> keep_alive);  // requiere emb_mtx_
     void reaper_loop();
 
     const ModelRegistry& registry_;
@@ -122,6 +146,13 @@ private:
     std::unique_ptr<ov::genai::VLMPipeline> vlm_;   // modelos multimodales (por ahora solo texto)
     std::optional<LoadedModelInfo> current_;
     TemplateTraits traits_;  // capacidades de la plantilla del modelo cargado
+
+    // Hueco de embeddings: emb_mtx_ serializa carga/uso; emb_current_ se escribe con emb_mtx_ y state_mtx_.
+    mutable std::mutex emb_mtx_;
+    std::unique_ptr<ov::genai::TextEmbeddingPipeline> emb_;
+    std::unique_ptr<ov::genai::Tokenizer> emb_tok_;  // para contar tokens y detectar entradas demasiado largas
+    size_t emb_max_len_ = 0;
+    std::optional<LoadedModelInfo> emb_current_;
 
     std::atomic<bool> stop_{false};
     std::condition_variable reaper_cv_;

@@ -59,6 +59,9 @@ target_link_libraries(ov-serve PRIVATE
   nlohmann_json::nlohmann_json)
 
 target_compile_options(ov-serve PRIVATE -Wall -Wextra)
+# `curl -d` manda Content-Type application/x-www-form-urlencoded y cpp-httplib limita esos cuerpos a 8 KB
+# (413). Ollama acepta cualquier tamano: imagenes en base64, documentos para embeddings, chats largos.
+target_compile_definitions(ov-serve PRIVATE CPPHTTPLIB_FORM_URL_ENCODED_PAYLOAD_MAX_LENGTH=1073741824)
 # Permite ejecutar el binario sin setupvars.sh
 set_target_properties(ov-serve PROPERTIES
   BUILD_RPATH "${OV_GENAI_ROOT}/runtime/lib/intel64;${OV_GENAI_ROOT}/runtime/3rdparty/tbb/lib")

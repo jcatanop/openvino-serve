@@ -18,6 +18,7 @@ struct ModelInfo {
     std::string digest;           // sha256 (Ollama) o hash sintetico
     std::filesystem::file_time_type modified;
     bool vlm = false;             // IR multimodal (openvino_language_model.xml) -> VLMPipeline
+    bool embedding = false;       // IR de embeddings (sin estado: no tiene la entrada beam_idx) -> TextEmbeddingPipeline
 };
 
 // Descubre modelos en:

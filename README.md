@@ -18,7 +18,7 @@ servidor sin cambios: escucha por defecto en `127.0.0.1:11434`.
 | `POST /api/chat` (stream NDJSON / no stream, `tools`, `format`, `think`, `images`) | ✅ |
 | `GET /v1/models`, `POST /v1/chat/completions` (SSE, `tools`, `response_format`, `image_url` en data URL) | ✅ |
 | `/api/pull`, `/api/create`, `/api/delete`, `/api/copy`, `/api/push` | ❌ 501 |
-| `/api/embed`, `/api/embeddings` | ❌ 501 (GenAI tiene `TextEmbeddingPipeline`) |
+| `POST /api/embed`, `/api/embeddings` (antigua), `/v1/embeddings` | ✅ (`TextEmbeddingPipeline`, `truncate`, `dimensions`) |
 
 `ollama run <modelo>` funciona contra este servidor.
 
@@ -104,12 +104,25 @@ todos los submodelos).
   en modelos multimodales. GenAI las asocia al último mensaje de usuario, así que se juntan las de toda la
   conversación. En modelos solo de texto: 400 `"<modelo> does not support images"`.
 
+### Embeddings
+
+Los IR de embeddings (sin la entrada `beam_idx` de los LLM de GenAI) se cargan con `TextEmbeddingPipeline` y
+declaran `capabilities: ["embedding"]`. Ocupan un **hueco propio**: pueden estar cargados a la vez que el modelo
+de chat (un RAG no obliga a recargar el LLM), con su propio `keep_alive`; `/api/ps` lista ambos. Pooling: último
+token con relleno a la izquierda en modelos decoder (Qwen3-Embedding), CLS/media en encoders. Vectores
+normalizados; entradas de hasta 8192 tokens (con `truncate:false`, 400 si no caben).
+
+```sh
+scripts/pull_hf.sh OpenVINO/Qwen3-Embedding-0.6B-int8-ov qwen3-embedding:0.6b
+curl localhost:11434/api/embed -d '{"model":"qwen3-embedding:0.6b","input":["hola","adiós"]}'
+```
+
 ## Arquitectura
 
 ```
 src/main.cpp            CLI, arranque del servidor HTTP (cpp-httplib, thread pool)
 src/api.cpp             rutas /api/* (Ollama, NDJSON) y /v1/* (OpenAI, SSE)
-src/engine.cpp          ov::genai::LLMPipeline: carga perezosa, keep_alive, 1 modelo a la vez,
+src/engine.cpp          LLMPipeline/VLMPipeline (1 a la vez) + TextEmbeddingPipeline: carga perezosa, keep_alive,
                         mapeo de opciones -> GenerationConfig, streaming por callback, métricas
 src/model_registry.cpp  descubrimiento de modelos (IR, GGUF, almacén de Ollama) y lectura de la plantilla
 src/output_parser.cpp   separa en streaming contenido, razonamiento y llamadas a herramientas
@@ -188,7 +201,8 @@ servidores cambiando solo el puerto. Descarga: `scripts/pull_hf.sh <repo> <nombr
 | `llama3.1:8b` | sin IR oficial (hay conversiones de terceros, p. ej. `EmbeddedLLM/Llama-3.1-8B-Instruct-int4-sym-ov`) | ❌ |
 | `gemma4:12b` | sin IR oficial; convertir necesita >24 GB de RAM | ❌ |
 | `ornith:9b` | sin IR; convertir `ornith-ai/Ornith-1.0-9B` necesita >19 GB de RAM | ❌ |
-| `nomic-embed-text` | sin IR oficial; además ov-serve aún no implementa `/api/embed` | ❌ |
+| `qwen3-embedding:0.6b` | `OpenVINO/Qwen3-Embedding-0.6B-int8-ov` (oficial, 640 MB, multilingüe, 1024 dim.) | ✅ |
+| `nomic-embed-text` | sin IR oficial; usar `qwen3-embedding:0.6b` (multilingüe) | ❌ |
 
 Conversión propia (`scripts/convert.sh`, optimum-intel, límite de 19 GB sin swap): 1.5B OK (pico 8.6 GB);
 7B falló al alcanzar 19 GB aun cargando en bf16. Desde 7B en adelante hace falta swap o usar IR ya publicados.

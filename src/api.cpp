@@ -1,5 +1,6 @@
 #include "api.hpp"
 
+#include <charconv>
 #include <fstream>
 #include <iostream>
 #include <nlohmann/json.hpp>
@@ -68,6 +69,7 @@ json model_details(const ModelInfo& m) {
 
 // Capacidades estilo Ollama, deducidas de la plantilla de chat y del tipo de pipeline.
 json capabilities(const ModelInfo& m) {
+    if (m.embedding) return json::array({"embedding"});
     json caps = json::array({"completion"});
     auto t = analyze_template(read_chat_template(m));
     if (t.tools != ToolFormat::None) caps.push_back("tools");
@@ -91,6 +93,8 @@ json model_info(const ModelInfo& m) {
     else arch = "general";
     if (auto it = tc.find("max_position_embeddings"); it != tc.end() && it->is_number_integer())
         mi[arch + ".context_length"] = *it;
+    if (auto it = tc.find("hidden_size"); it != tc.end() && it->is_number_integer())
+        mi[arch + ".embedding_length"] = *it;
     return mi;
 }
 
@@ -414,6 +418,85 @@ void handle_openai_chat(const httplib::Request& httpreq, httplib::Response& res,
         });
 }
 
+enum class EmbedApi { Ollama, OllamaLegacy, OpenAI };
+
+// Vector float -> JSON con la representacion mas corta del float (0.025244797, no 0.02524479664862156):
+// nlohmann los pasa a double y los imprimiria con 17 cifras.
+json float_array(const std::vector<float>& v) {
+    json a = json::array();
+    a.get_ref<json::array_t&>().reserve(v.size());
+    char buf[32];
+    for (float x : v) {
+        auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), x);
+        a.push_back(ec == std::errc() ? std::strtod(std::string(buf, end).c_str(), nullptr) : double(x));
+    }
+    return a;
+}
+
+// /api/embed {model, input: str|[str], truncate, dimensions, keep_alive} -> {embeddings: [[...]]}
+// /api/embeddings {model, prompt} -> {embedding: [...]}   (API antigua de Ollama)
+// /v1/embeddings {model, input: str|[str], dimensions} -> {data: [{embedding, index}]}
+void handle_embed(const httplib::Request& httpreq, httplib::Response& res, Engine& engine, EmbedApi api) {
+    json body = json::parse(httpreq.body, nullptr, false);
+    auto fail = [&](int status, const std::string& msg) {
+        if (api == EmbedApi::OpenAI)
+            return send_json(res, json{{"error", {{"message", msg}, {"type", status == 404 ? "not_found_error"
+                                                                                           : "invalid_request_error"}}}},
+                             status);
+        send_error(res, status, msg);
+    };
+    if (body.is_discarded() || !body.is_object()) return fail(400, "invalid JSON body");
+
+    EmbedRequest req;
+    req.model = body.value("model", "");
+    if (req.model.empty()) return fail(400, "model is required");
+    const json in = api == EmbedApi::OllamaLegacy ? body.value("prompt", json("")) : body.value("input", json());
+    if (in.is_string()) {
+        // Ollama: input "" solo carga el modelo; en la API antigua devuelve un embedding vacio.
+        if (!in.get<std::string>().empty() || api == EmbedApi::OpenAI) req.input.push_back(in.get<std::string>());
+    } else if (in.is_array()) {
+        for (auto& x : in) {
+            if (!x.is_string()) return fail(400, "invalid input type: expected a string or an array of strings");
+            req.input.push_back(x.get<std::string>());
+        }
+    } else if (!in.is_null()) {
+        return fail(400, "invalid input type: expected a string or an array of strings");
+    }
+    req.truncate = body.value("truncate", true);
+    if (auto it = body.find("dimensions"); it != body.end() && it->is_number_integer() && it->get<int64_t>() > 0)
+        req.dimensions = it->get<size_t>();
+    req.keep_alive = parse_keep_alive(body);
+
+    try {
+        auto r = engine.embed(req);
+        if (api == EmbedApi::OllamaLegacy)
+            return send_json(res, json{{"embedding", r.embeddings.empty() ? json::array() : float_array(r.embeddings[0])}});
+        if (api == EmbedApi::OpenAI) {
+            json data = json::array();
+            for (size_t i = 0; i < r.embeddings.size(); ++i)
+                data.push_back({{"object", "embedding"}, {"embedding", float_array(r.embeddings[i])}, {"index", i}});
+            return send_json(res, json{{"object", "list"},
+                                       {"data", data},
+                                       {"model", req.model},
+                                       {"usage", {{"prompt_tokens", r.prompt_eval_count},
+                                                  {"total_tokens", r.prompt_eval_count}}}});
+        }
+        json embeddings = json::array();
+        for (auto& e : r.embeddings) embeddings.push_back(float_array(e));
+        send_json(res, json{{"model", req.model},
+                            {"embeddings", embeddings},
+                            {"total_duration", r.total_duration},
+                            {"load_duration", r.load_duration},
+                            {"prompt_eval_count", r.prompt_eval_count}});
+    } catch (const ModelNotFound& e) {
+        fail(404, e.what());
+    } catch (const Unsupported& e) {
+        fail(400, e.what());
+    } catch (const std::exception& e) {
+        fail(500, e.what());
+    }
+}
+
 }  // namespace
 
 void register_routes(httplib::Server& srv, const ModelRegistry& registry, Engine& engine) {
@@ -437,10 +520,10 @@ void register_routes(httplib::Server& srv, const ModelRegistry& registry, Engine
 
     srv.Get("/api/ps", [&engine](const httplib::Request&, httplib::Response& res) {
         json models = json::array();
-        if (auto l = engine.loaded()) {
-            json e = model_entry(l->model);
+        for (auto& l : engine.loaded()) {
+            json e = model_entry(l.model);
             e.erase("modified_at");
-            e["expires_at"] = l->never_expires ? "2318-01-01T00:00:00Z" : rfc3339(l->expires_at);
+            e["expires_at"] = l.never_expires ? "2318-01-01T00:00:00Z" : rfc3339(l.expires_at);
             e["size_vram"] = 0;
             e["device"] = engine.config().device;
             models.push_back(e);
@@ -474,7 +557,18 @@ void register_routes(httplib::Server& srv, const ModelRegistry& registry, Engine
         handle_ollama(req, res, engine, true);
     });
 
-    for (const char* path : {"/api/pull", "/api/push", "/api/create", "/api/copy", "/api/embed", "/api/embeddings"}) {
+    // --- Embeddings ---
+    srv.Post("/api/embed", [&engine](const httplib::Request& req, httplib::Response& res) {
+        handle_embed(req, res, engine, EmbedApi::Ollama);
+    });
+    srv.Post("/api/embeddings", [&engine](const httplib::Request& req, httplib::Response& res) {
+        handle_embed(req, res, engine, EmbedApi::OllamaLegacy);
+    });
+    srv.Post("/v1/embeddings", [&engine](const httplib::Request& req, httplib::Response& res) {
+        handle_embed(req, res, engine, EmbedApi::OpenAI);
+    });
+
+    for (const char* path : {"/api/pull", "/api/push", "/api/create", "/api/copy"}) {
         srv.Post(path, [path](const httplib::Request&, httplib::Response& res) {
             send_error(res, 501, std::string(path) + " is not implemented yet in ov-serve");
         });

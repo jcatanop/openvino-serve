@@ -138,6 +138,18 @@ static std::string synthetic_digest(const fs::path& p) {
     return buf;
 }
 
+// Los LLM que exporta optimum para GenAI son "stateful" y tienen la entrada beam_idx; los modelos de
+// embeddings no. Las entradas (Parameter) estan al principio del .xml: basta leer el comienzo.
+static bool is_embedding_ir(const fs::path& xml) {
+    std::ifstream f(xml, std::ios::binary);
+    if (!f) return false;
+    std::string head(64 * 1024, '\0');
+    f.read(head.data(), static_cast<std::streamsize>(head.size()));
+    head.resize(static_cast<size_t>(f.gcount()));
+    return head.find("type=\"Parameter\"") != std::string::npos && head.find("\"beam_idx\"") == std::string::npos &&
+           head.find("\"input_ids\"") != std::string::npos;
+}
+
 // Directorios de modelo: models_dir/<nombre> o, con namespace como en Ollama, models_dir/<ns>/<nombre>
 // (p. ej. models/batiai/gemma4-e4b:q4 -> "batiai/gemma4-e4b:q4"). Los directorios que empiezan con '.' se ignoran.
 void ModelRegistry::scan_models_dir(std::vector<ModelInfo>& out) const {
@@ -151,7 +163,8 @@ void ModelRegistry::scan_models_dir(std::vector<ModelInfo>& out) const {
             if (!vlm && !fs::exists(p / "openvino_model.xml")) return false;
             auto xml = p / (vlm ? "openvino_language_model.xml" : "openvino_model.xml");
             out.push_back({normalize(prefix + p.filename().string()), p, ModelFormat::OpenVINO_IR, "models-dir",
-                           dir_size(p), synthetic_digest(p), fs::last_write_time(xml, ec), vlm});
+                           dir_size(p), synthetic_digest(p), fs::last_write_time(xml, ec), vlm,
+                           !vlm && is_embedding_ir(xml)});
             return true;
         }
         if (e.is_regular_file() && p.extension() == ".gguf") {
