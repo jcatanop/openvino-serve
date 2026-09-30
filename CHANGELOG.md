@@ -3,7 +3,9 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versionado [SemVer](https://semver.org/lang/es/).
 La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` en `CMakeLists.txt`.
 
-## [Sin publicar]
+## [0.2.0] - 2026-09-30
+
+Compatibilidad con Ollama para agentes: herramientas, salida estructurada, razonamiento y visión.
 
 ### Añadido
 - `tools` en `/api/chat` y `/v1/chat/completions`: las herramientas llegan a la plantilla de chat y la salida
