@@ -306,9 +306,13 @@ void register_routes(httplib::Server& srv, const ModelRegistry& registry, Engine
 
     srv.Post("/api/show", [&registry](const httplib::Request& req, httplib::Response& res) {
         json body = json::parse(req.body, nullptr, false);
-        std::string name = body.is_discarded() ? "" : body.value("model", body.value("name", ""));
+        std::string name = body.is_discarded() ? "" : body.value("model", "");
+        if (name.empty() && !body.is_discarded()) name = body.value("name", "");
         auto m = registry.find(name);
-        if (!m) return send_error(res, 404, "model '" + name + "' not found");
+        if (!m) {
+            std::cerr << "[api] /api/show sin modelo para body=" << req.body << "\n";
+            return send_error(res, 404, "model '" + name + "' not found");
+        }
         auto modified = std::chrono::clock_cast<std::chrono::system_clock>(m->modified);
         send_json(res, json{{"modelfile", ""},
                             {"parameters", ""},

@@ -34,6 +34,19 @@ void Engine::reaper_loop() {
     }
 }
 
+// GenAI reconoce los GGUF por la extension; los blobs de Ollama no la tienen,
+// asi que se enlazan como <cache_dir>/gguf/<digest>.gguf.
+std::filesystem::path Engine::gguf_link(const ModelInfo& info) const {
+    namespace fs = std::filesystem;
+    if (info.format != ModelFormat::GGUF || info.path.extension() == ".gguf") return info.path;
+    fs::path dir = fs::path(cfg_.cache_dir.empty() ? fs::temp_directory_path() : fs::path(cfg_.cache_dir)) / "gguf";
+    fs::create_directories(dir);
+    fs::path link = dir / (info.digest + ".gguf");
+    std::error_code ec;
+    if (!fs::exists(link, ec)) fs::create_symlink(info.path, link);
+    return link;
+}
+
 int64_t Engine::ensure_loaded(const ModelInfo& info) {
     if (current_ && current_->model.name == info.name && pipe_) return 0;
 
@@ -45,7 +58,7 @@ int64_t Engine::ensure_loaded(const ModelInfo& info) {
     auto t0 = steady::now();
     ov::AnyMap props;
     if (!cfg_.cache_dir.empty()) props[ov::cache_dir.name()] = cfg_.cache_dir;
-    pipe_ = std::make_unique<ov::genai::LLMPipeline>(info.path, cfg_.device, props);
+    pipe_ = std::make_unique<ov::genai::LLMPipeline>(gguf_link(info), cfg_.device, props);
     auto t1 = steady::now();
     std::cerr << "[engine] cargado en " << ns_between(t0, t1) / 1'000'000 << " ms\n";
 

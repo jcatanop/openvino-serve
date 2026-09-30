@@ -79,6 +79,7 @@ public:
 
 private:
     int64_t ensure_loaded(const ModelInfo& info);  // requiere mtx_
+    std::filesystem::path gguf_link(const ModelInfo& info) const;
     void touch(std::optional<std::chrono::seconds> keep_alive);  // requiere mtx_
     void reaper_loop();
 
