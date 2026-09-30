@@ -51,7 +51,7 @@ scripts/fetch_openvino_genai.sh     # descarga OpenVINO GenAI 2026.4 en third_pa
 cmake -S . -B build
 cmake --build build -j
 ./build/ov-serve --help
-./build/ov-serve --version     # ov-serve 0.2.0 (commit abc1234)
+./build/ov-serve --version     # ov-serve 0.3.0 (commit abc1234)
 ```
 
 ### Versionado

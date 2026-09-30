@@ -3,7 +3,9 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versionado [SemVer](https://semver.org/lang/es/).
 La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` en `CMakeLists.txt`.
 
-## [Sin publicar]
+## [0.3.0] - 2026-09-30
+
+Embeddings para la búsqueda por significado (RAG) de los clientes.
 
 ### Añadido
 - Embeddings: `POST /api/embed` (`input` cadena o lista, `truncate`, `dimensions`, `keep_alive`), la API antigua
