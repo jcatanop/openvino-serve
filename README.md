@@ -112,6 +112,11 @@ de chat (un RAG no obliga a recargar el LLM), con su propio `keep_alive`; `/api/
 token con relleno a la izquierda en modelos decoder (Qwen3-Embedding), CLS/media en encoders. Vectores
 normalizados; entradas de hasta 8192 tokens (con `truncate:false`, 400 si no caben).
 
+Con Qwen3-Embedding conviene que el **cliente** anteponga a las consultas (no a los documentos) la instrucción
+del modelo: `Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: ...`.
+El servidor no la añade (igual que Ollama). Medido por ov-client: sin ella, relacionadas 0.43–0.55 y no
+relacionadas hasta 0.36; con ella, 0.44–0.63 frente a ≤0.27 (umbral razonable: ~0.40).
+
 ```sh
 scripts/pull_hf.sh OpenVINO/Qwen3-Embedding-0.6B-int8-ov qwen3-embedding:0.6b
 curl localhost:11434/api/embed -d '{"model":"qwen3-embedding:0.6b","input":["hola","adiós"]}'
