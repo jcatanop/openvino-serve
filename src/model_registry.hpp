@@ -49,4 +49,12 @@ const char* format_name(ModelFormat f);
 // processor_config.json, chat_template.json y chat_template.jinja. Vacia si no hay (o es GGUF).
 std::string read_chat_template(const ModelInfo& m);
 
+// Metadatos calculados de los pesos de un IR (se leen los .xml, no los .bin; con cache).
+struct WeightsInfo {
+    uint64_t parameter_count = 0;    // suma de los Const de pesos de todos los submodelos
+    std::string parameter_size;      // "7.6B", como Ollama
+    std::string quantization_level;  // tipo dominante de los pesos: "INT4", "INT8", "F16"...
+};
+WeightsInfo weights_info(const ModelInfo& m);
+
 }  // namespace ovs

@@ -50,8 +50,9 @@ std::optional<std::chrono::seconds> parse_keep_alive(const json& body) {
 }
 
 json model_details(const ModelInfo& m) {
+    auto w = weights_info(m);
     json d = {{"parent_model", ""}, {"format", format_name(m.format)}, {"family", ""},
-              {"families", nullptr}, {"parameter_size", ""}, {"quantization_level", ""}};
+              {"families", nullptr}, {"parameter_size", w.parameter_size}, {"quantization_level", w.quantization_level}};
     if (m.format == ModelFormat::OpenVINO_IR) {
         std::ifstream f(m.path / "config.json");
         if (f) {
@@ -65,6 +66,16 @@ json model_details(const ModelInfo& m) {
     return d;
 }
 
+// Capacidades estilo Ollama, deducidas de la plantilla de chat y del tipo de pipeline.
+json capabilities(const ModelInfo& m) {
+    json caps = json::array({"completion"});
+    auto t = analyze_template(read_chat_template(m));
+    if (t.tools != ToolFormat::None) caps.push_back("tools");
+    if (t.thinking) caps.push_back("thinking");
+    if (m.vlm) caps.push_back("vision");
+    return caps;
+}
+
 // model_info estilo Ollama; incluye "<arquitectura>.context_length" si config.json lo trae.
 json model_info(const ModelInfo& m) {
     json mi = {{"general.path", m.path.string()}, {"general.source", m.source}};
@@ -74,6 +85,7 @@ json model_info(const ModelInfo& m) {
     auto cfg = json::parse(f, nullptr, false);
     if (cfg.is_discarded()) return mi;
     const json& tc = cfg.contains("text_config") ? cfg["text_config"] : cfg;  // VLM: config del LLM anidada
+    if (auto w = weights_info(m); w.parameter_count) mi["general.parameter_count"] = w.parameter_count;
     std::string arch = cfg.value("model_type", "");
     if (!arch.empty()) mi["general.architecture"] = arch;
     else arch = "general";
@@ -89,7 +101,8 @@ json model_entry(const ModelInfo& m) {
             {"modified_at", rfc3339(modified)},
             {"size", m.size},
             {"digest", m.digest},
-            {"details", model_details(m)}};
+            {"details", model_details(m)},
+            {"capabilities", capabilities(m)}};  // Ollama no lo trae en /api/tags; ahorra un /api/show por modelo
 }
 
 json timings(const GenerateResult& r) {
@@ -450,7 +463,7 @@ void register_routes(httplib::Server& srv, const ModelRegistry& registry, Engine
                             {"template", ""},
                             {"details", model_details(*m)},
                             {"model_info", model_info(*m)},
-                            {"capabilities", json::array({"completion"})},
+                            {"capabilities", capabilities(*m)},
                             {"modified_at", rfc3339(modified)}});
     });
 

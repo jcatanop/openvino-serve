@@ -11,9 +11,9 @@ servidor sin cambios: escucha por defecto en `127.0.0.1:11434`.
 | Endpoint | Estado |
 |---|---|
 | `GET /`, `HEAD /`, `GET /api/version` | ✅ |
-| `GET /api/tags` (= `ollama list`) | ✅ |
+| `GET /api/tags` (= `ollama list`) | ✅ (+ `capabilities` por modelo) |
 | `GET /api/ps` (= `ollama ps`) | ✅ |
-| `POST /api/show` | ✅ (metadatos mínimos, `<arch>.context_length`) |
+| `POST /api/show` | ✅ (`capabilities`, `parameter_size`, `quantization_level`, `<arch>.context_length`) |
 | `POST /api/generate` (stream NDJSON / no stream, `system`, `raw`, `options`, `keep_alive`, `format`, `think`, `images`) | ✅ |
 | `POST /api/chat` (stream NDJSON / no stream, `tools`, `format`, `think`, `images`) | ✅ |
 | `GET /v1/models`, `POST /v1/chat/completions` (SSE, `tools`, `response_format`, `image_url` en data URL) | ✅ |
@@ -80,6 +80,11 @@ Opciones de Ollama soportadas en `options`: `num_predict`, `temperature`, `top_p
 `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`.
 
 ### Herramientas, salida estructurada y razonamiento
+
+`capabilities` (en `/api/show` y en cada modelo de `/api/tags`) sale de la plantilla de chat y del tipo de
+modelo: `completion` siempre, `tools` si la plantilla admite herramientas, `thinking` si admite razonamiento y
+`vision` si es multimodal. `parameter_size` y `quantization_level` se calculan de los `.xml` del IR (sumando
+todos los submodelos).
 
 - **`tools`**: se pasan a la plantilla de chat del modelo y su salida se convierte en `message.tool_calls`
   (`arguments` como objeto), igual que Ollama. Formatos reconocidos por la plantilla: Hermes/Qwen

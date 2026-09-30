@@ -16,7 +16,9 @@ La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` 
 - Imágenes en modelos multimodales (`VLMPipeline`): `images` en `/api/chat` y `/api/generate`, e `image_url`
   (data URL) en `/v1/chat/completions`. Se decodifican con stb_image. 400 si el modelo no es multimodal o la
   imagen no es válida.
-- `/api/show`: `model_info` incluye `general.architecture` y `<arquitectura>.context_length`.
+- `/api/show`: `capabilities` reales (`completion`, `tools`, `thinking`, `vision`), `details.parameter_size`
+  y `quantization_level` calculados de los pesos del IR, y en `model_info` `general.architecture`,
+  `general.parameter_count` y `<arquitectura>.context_length`. `/api/tags` incluye también `capabilities`.
 
 ## [0.1.0] - 2026-09-30
 

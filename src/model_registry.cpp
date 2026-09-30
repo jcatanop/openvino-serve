@@ -2,6 +2,8 @@
 
 #include <fstream>
 #include <functional>
+#include <map>
+#include <mutex>
 #include <nlohmann/json.hpp>
 
 namespace fs = std::filesystem;
@@ -24,6 +26,82 @@ static std::string template_from(const json& v) {
         return first;
     }
     return {};
+}
+
+// Recorre los <layer type="Const"> de un .xml de OpenVINO y acumula elementos por tipo.
+// Se ignoran indices/formas (i32/i64) y las escalas y puntos cero de la cuantizacion.
+static void count_weights(const fs::path& xml, std::map<std::string, uint64_t>& by_type) {
+    std::ifstream f(xml, std::ios::binary);
+    if (!f) return;
+    std::string x((std::istreambuf_iterator<char>(f)), {});
+    auto attr = [&](size_t from, size_t to, const char* name) -> std::string {
+        std::string key = std::string(" ") + name + "=\"";
+        size_t p = x.find(key, from);
+        if (p == std::string::npos || p > to) return {};
+        p += key.size();
+        return x.substr(p, x.find('"', p) - p);
+    };
+    for (size_t p = x.find("type=\"Const\""); p != std::string::npos; p = x.find("type=\"Const\"", p + 1)) {
+        size_t layer = x.rfind("<layer ", p);
+        size_t data = x.find("<data ", p);
+        if (layer == std::string::npos || data == std::string::npos) continue;
+        size_t data_end = x.find('>', data);
+        std::string name = attr(layer, p, "name");
+        std::string type = attr(data, data_end, "element_type");
+        if (type == "i64" || type == "i32" || type == "boolean" || name.find("/scale") != std::string::npos ||
+            name.find("/zero_point") != std::string::npos)
+            continue;
+        uint64_t n = 1;
+        std::string shape = attr(data, data_end, "shape");
+        for (size_t a = 0; !shape.empty() && a <= shape.size();) {
+            size_t b = shape.find(',', a);
+            if (b == std::string::npos) b = shape.size();
+            n *= std::strtoull(shape.c_str() + a, nullptr, 10);
+            a = b + 1;
+        }
+        by_type[type] += n;
+    }
+}
+
+static std::string human_count(uint64_t n) {
+    char buf[32];
+    if (n >= 1'000'000'000) std::snprintf(buf, sizeof(buf), "%.1fB", n / 1e9);
+    else if (n >= 1'000'000) std::snprintf(buf, sizeof(buf), "%.2fM", n / 1e6);
+    else std::snprintf(buf, sizeof(buf), "%.2fK", n / 1e3);
+    return buf;
+}
+
+WeightsInfo weights_info(const ModelInfo& m) {
+    if (m.format != ModelFormat::OpenVINO_IR) return {};
+    static std::mutex mtx;
+    static std::map<std::pair<std::string, fs::file_time_type>, WeightsInfo> cache;
+    auto key = std::make_pair(m.path.string(), m.modified);
+    {
+        std::lock_guard g(mtx);
+        if (auto it = cache.find(key); it != cache.end()) return it->second;
+    }
+    std::map<std::string, uint64_t> by_type;
+    std::error_code ec;
+    for (auto& e : fs::directory_iterator(m.path, ec)) {
+        auto fname = e.path().filename().string();
+        if (e.path().extension() == ".xml" && fname.rfind("openvino_", 0) == 0 &&
+            fname.find("tokenizer") == std::string::npos)
+            count_weights(e.path(), by_type);
+    }
+    WeightsInfo w;
+    uint64_t best = 0;
+    for (auto& [type, n] : by_type) {
+        w.parameter_count += n;
+        if (n > best) best = n, w.quantization_level = type;
+    }
+    if (w.parameter_count) w.parameter_size = human_count(w.parameter_count);
+    static const std::map<std::string, std::string> names = {
+        {"u4", "INT4"}, {"i4", "INT4"}, {"nf4", "NF4"}, {"u8", "INT8"}, {"i8", "INT8"},
+        {"f16", "F16"}, {"bf16", "BF16"}, {"f32", "F32"}, {"f8e4m3", "FP8"}, {"f8e5m2", "FP8"}};
+    if (auto it = names.find(w.quantization_level); it != names.end()) w.quantization_level = it->second;
+    std::lock_guard g(mtx);
+    cache[key] = w;
+    return w;
 }
 
 std::string read_chat_template(const ModelInfo& m) {
