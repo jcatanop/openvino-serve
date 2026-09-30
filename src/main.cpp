@@ -1,0 +1,108 @@
+#include <httplib.h>
+
+#include <csignal>
+#include <cstdlib>
+#include <iostream>
+#include <openvino/genai/version.hpp>
+#include <string>
+
+#include "api.hpp"
+#include "engine.hpp"
+#include "model_registry.hpp"
+#include "util.hpp"
+
+namespace {
+
+httplib::Server* g_server = nullptr;
+
+void usage(const char* argv0) {
+    std::cout << "Uso: " << argv0 << " [opciones]\n"
+              << "  --host <ip>            (default 127.0.0.1, env OVS_HOST)\n"
+              << "  --port <n>             (default 11434, env OVS_PORT)\n"
+              << "  --models-dir <dir>     modelos OpenVINO IR / .gguf (default ./models, env OVS_MODELS)\n"
+              << "  --ollama-dir <dir>     almacen de Ollama a reutilizar (default ~/.ollama/models)\n"
+              << "  --no-ollama            no leer modelos de Ollama\n"
+              << "  --device <dev>         CPU | GPU | NPU | AUTO (default CPU, env OVS_DEVICE)\n"
+              << "  --cache-dir <dir>      cache de modelos compilados (default ~/.cache/ov-serve)\n"
+              << "  --keep-alive <seg>     segundos que el modelo queda cargado (default 300, -1 = siempre)\n"
+              << "  --num-predict <n>      tokens maximos por defecto (default 2048)\n"
+              << "  --threads <n>          hilos HTTP (default 8)\n";
+}
+
+std::string env_or(const char* name, std::string def) {
+    const char* v = std::getenv(name);
+    return v && *v ? v : def;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string host = env_or("OVS_HOST", "127.0.0.1");
+    int port = std::stoi(env_or("OVS_PORT", "11434"));
+    std::string models_dir = env_or("OVS_MODELS", "./models");
+    std::string ollama_dir = "~/.ollama/models";
+    bool use_ollama = true;
+    int threads = 8;
+    ovs::EngineConfig cfg;
+    cfg.device = env_or("OVS_DEVICE", "CPU");
+    cfg.cache_dir = "~/.cache/ov-serve";
+
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        auto next = [&]() -> std::string {
+            if (i + 1 >= argc) {
+                std::cerr << "Falta valor para " << a << "\n";
+                std::exit(2);
+            }
+            return argv[++i];
+        };
+        if (a == "--host") host = next();
+        else if (a == "--port") port = std::stoi(next());
+        else if (a == "--models-dir") models_dir = next();
+        else if (a == "--ollama-dir") ollama_dir = next();
+        else if (a == "--no-ollama") use_ollama = false;
+        else if (a == "--device") cfg.device = next();
+        else if (a == "--cache-dir") cfg.cache_dir = next();
+        else if (a == "--keep-alive") cfg.default_keep_alive = std::chrono::seconds(std::stoll(next()));
+        else if (a == "--num-predict") cfg.default_num_predict = std::stoul(next());
+        else if (a == "--threads") threads = std::stoi(next());
+        else if (a == "-h" || a == "--help") {
+            usage(argv[0]);
+            return 0;
+        } else {
+            std::cerr << "Opcion desconocida: " << a << "\n";
+            usage(argv[0]);
+            return 2;
+        }
+    }
+    cfg.cache_dir = ovs::expand_home(cfg.cache_dir);
+
+    std::optional<std::filesystem::path> ollama;
+    if (use_ollama) ollama = ovs::expand_home(ollama_dir);
+    ovs::ModelRegistry registry(ovs::expand_home(models_dir), ollama);
+    ovs::Engine engine(registry, cfg);
+
+    httplib::Server srv;
+    srv.new_task_queue = [threads] { return new httplib::ThreadPool(threads); };
+    srv.set_read_timeout(std::chrono::minutes(10));
+    srv.set_write_timeout(std::chrono::minutes(10));
+    ovs::register_routes(srv, registry, engine);
+
+    g_server = &srv;
+    std::signal(SIGINT, [](int) { g_server->stop(); });
+    std::signal(SIGTERM, [](int) { g_server->stop(); });
+
+    auto v = ov::genai::get_version();
+    std::cerr << "ov-serve | OpenVINO GenAI " << v.buildNumber << " | device " << cfg.device << "\n"
+              << "modelos: " << models_dir << (ollama ? " + " + ollama->string() : "") << "\n";
+    for (auto& m : registry.list())
+        std::cerr << "  - " << m.name << " [" << ovs::format_name(m.format) << ", " << ovs::human_size(m.size)
+                  << ", " << m.source << "]\n";
+    std::cerr << "escuchando en http://" << host << ":" << port << "\n";
+
+    if (!srv.listen(host, port)) {
+        std::cerr << "No se pudo escuchar en " << host << ":" << port << " (¿Ollama ya esta corriendo?)\n";
+        return 1;
+    }
+    return 0;
+}

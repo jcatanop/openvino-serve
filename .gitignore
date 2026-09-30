@@ -7,7 +7,6 @@ third_party/
 models/
 *.bin
 *.xml
-!CMakeLists.txt
 # editor / local
 .vscode/
 .idea/

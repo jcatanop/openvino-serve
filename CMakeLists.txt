@@ -1,0 +1,44 @@
+cmake_minimum_required(VERSION 3.20)
+project(openvino_serve VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+# OpenVINO GenAI: por defecto se usa el archivo oficial descomprimido en third_party/openvino_genai
+# (ver scripts/fetch_openvino_genai.sh). Se puede sobreescribir con -DOpenVINOGenAI_DIR=...
+set(OV_GENAI_ROOT "${CMAKE_SOURCE_DIR}/third_party/openvino_genai" CACHE PATH "Raiz del paquete OpenVINO GenAI")
+list(APPEND CMAKE_PREFIX_PATH "${OV_GENAI_ROOT}/runtime/cmake")
+find_package(OpenVINOGenAI REQUIRED)
+
+include(FetchContent)
+set(HTTPLIB_USE_OPENSSL_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_USE_ZLIB_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_USE_BROTLI_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_USE_ZSTD_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(httplib
+  URL https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.26.0.tar.gz)
+FetchContent_Declare(json
+  URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz)
+FetchContent_MakeAvailable(httplib json)
+
+add_executable(ov-serve
+  src/main.cpp
+  src/model_registry.cpp
+  src/engine.cpp
+  src/api.cpp
+  src/util.cpp)
+
+target_link_libraries(ov-serve PRIVATE
+  openvino::genai
+  httplib::httplib
+  nlohmann_json::nlohmann_json)
+
+target_compile_options(ov-serve PRIVATE -Wall -Wextra)
+# Permite ejecutar el binario sin setupvars.sh
+set_target_properties(ov-serve PROPERTIES
+  BUILD_RPATH "${OV_GENAI_ROOT}/runtime/lib/intel64;${OV_GENAI_ROOT}/runtime/3rdparty/tbb/lib")
