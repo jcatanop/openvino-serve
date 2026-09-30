@@ -1,7 +1,7 @@
 # ov-serve
 
 Servidor local en C++ que expone la **API de Ollama** (y la de OpenAI) usando **OpenVINO GenAI** como motor
-de inferencia. Objetivo: explorar si puede reemplazar a Ollama en máquinas Intel (CPU / iGPU / NPU).
+de inferencia. Objetivo: explorar si puede reemplazar a Ollama en máquinas Intel (CPU / iGPU / NPU; esta máquina no tiene NPU).
 
 Clientes que hablan con Ollama (`ollama` CLI, Open WebUI, Continue, LangChain, etc.) pueden apuntar a este
 servidor sin cambios: escucha por defecto en `127.0.0.1:11434`.
@@ -84,33 +84,55 @@ src/model_registry.cpp  descubrimiento de modelos (IR, GGUF, almacén de Ollama)
 - La plantilla de chat la aplica GenAI (Jinja del `tokenizer_config.json` o del GGUF), no los templates Go de Ollama.
 - Las métricas (`prompt_eval_count`, `eval_duration`, ...) salen de `PerfMetrics` de GenAI.
 
-## GPU Intel (Iris Xe) / NPU
+## GPU Intel (Iris Xe)
 
-OpenVINO trae el plugin GPU, pero en esta máquina solo ve `CPU` porque falta el runtime de cómputo y
-permisos sobre `/dev/dri/renderD128`:
+OpenVINO trae el plugin GPU, pero necesita el runtime de cómputo de Intel y permisos sobre `/dev/dri/renderD128`:
 
 ```sh
 sudo apt install intel-opencl-icd libze-intel-gpu1   # runtime OpenCL / Level Zero de Intel
 sudo usermod -aG render $USER                          # cerrar sesión y volver a entrar
-python3 -c "import openvino as ov; print(ov.Core().available_devices)"   # debe listar GPU
+python3 -c "import openvino as ov; print(ov.Core().available_devices)"   # debe listar ['CPU', 'GPU']
 ```
 
-## Resultados iniciales (i7-1165G7, 4 núcleos, solo CPU, 2026-09-30)
+La primera carga de un modelo en GPU compila los kernels (~78 s para 7B); queda en `~/.cache/ov-serve` y las
+siguientes cargas tardan segundos. El i7-1165G7 (Tiger Lake) no tiene NPU.
 
-Qwen2.5-Coder 7B, prompt corto (~45 tokens), 100 tokens máx., en caliente:
+## Resultados (i7-1165G7 + Iris Xe, enchufado, perfil performance, 2026-09-30)
 
-| Servidor | Formato | Generación | Prompt | Carga en frío |
+Medido con `scripts/bench.sh <host> <modelo> 3`: 100 tokens máx., temperatura 0, y un id aleatorio al inicio
+de cada prompt para que ningún servidor reutilice caché de prefijo. Valores en caliente (media de 3).
+
+**Qwen2.5 7B, int4**
+
+| Servidor / dispositivo | Formato | Generación | Prompt corto (~50 tok) | Prompt largo (~1130 tok) |
 |---|---|---|---|---|
-| Ollama 0.32.5 | GGUF Q4_K_M (4.7 GB) | **6.4 tok/s** | 34 tok/s (248 con caché de prefijo) | 3.7 s |
-| ov-serve | OpenVINO IR int4 (4.2 GB) | 5.6 tok/s | 189 tok/s | 8.7 s |
-| ov-serve | mismo GGUF de Ollama | 3.5 tok/s | 54 tok/s | 44 s (conversión) |
+| Ollama 0.32.5 / CPU | GGUF Q4_K_M | 5.7 tok/s | 58 tok/s | 31 tok/s |
+| ov-serve / CPU | OpenVINO IR int4 | 5.7 tok/s | 63 tok/s | **58 tok/s** |
+| ov-serve / GPU Iris Xe | OpenVINO IR int4 | 2.8 tok/s | 56 tok/s | **144 tok/s** |
+| ov-serve / CPU | mismo GGUF de Ollama | 3.5 tok/s* | — | — |
 
-Qwen2.5 1.5B int4 IR en ov-serve: ~27 tok/s de generación, ~300 tok/s de prompt.
+**Qwen2.5 1.5B, int4** (en Ollama: `qwen2.5-coder:1.5b-base`, misma arquitectura y tamaño)
+
+| Servidor / dispositivo | Generación | Prompt corto | Prompt largo |
+|---|---|---|---|
+| Ollama / CPU | 22.9 tok/s | 170 tok/s | 143 tok/s |
+| ov-serve / CPU | **25.1 tok/s** | 284 tok/s | 269 tok/s |
+| ov-serve / GPU Iris Xe | 13.6 tok/s | 294 tok/s | **549 tok/s** |
+
+\* medición anterior, con otro método. Una versión previa de este README reportaba 189 tok/s de prompt para
+ov-serve/CPU: estaba inflada porque GenAI reutilizaba KV-cache entre peticiones con el mismo prompt.
 
 Conclusiones:
-- En CPU pura, OpenVINO IR int4 queda cerca de Ollama (~12 % menos en generación) y muy por encima en
-  procesamiento de prompt en frío. La primera inferencia tras cargar es lenta (compilación): conviene un warm-up.
-- Cargar GGUF de Ollama funciona pero no es competitivo (conversión lenta, pesos descuantizados).
+- **Generación de tokens:** en CPU, ov-serve empata con Ollama en 7B y le gana ~10 % en 1.5B. La **iGPU es
+  ~2× más lenta** que la CPU: generar está limitado por el ancho de banda de memoria (compartida) y la CPU,
+  con AVX-512 VNNI, lo aprovecha mejor que la Xe-LP.
+- **Procesamiento de prompt:** es donde OpenVINO gana claramente, sobre todo con prompts largos. En 7B con
+  ~1100 tokens: Ollama 31 tok/s → ov-serve CPU 58 → ov-serve GPU 144 (**4.7×**). Esto importa para RAG,
+  asistentes de código con mucho contexto y conversaciones largas.
+- No hay un dispositivo mejor para todo: la GPU procesa el prompt más rápido, la CPU genera más rápido.
+  OpenVINO permite `HETERO`/pipelines separados, a explorar.
+- Ollama detecta la Iris Xe (Vulkan) pero la descarta por defecto (`OLLAMA_IGPU_ENABLE=1` para activarla);
+  no está medido aquí.
+- Cargar GGUF de Ollama en OpenVINO funciona pero es lento (conversión de ~44 s, generación 3.5 tok/s).
   Para reemplazar Ollama hay que usar modelos IR.
-- La ventaja real de OpenVINO debería estar en la **iGPU Iris Xe / NPU**, que Ollama no aprovecha en Intel.
-  Pendiente de medir cuando se instale el runtime GPU.
+- La primera inferencia tras cargar es lenta (compilación): conviene un warm-up al cargar.
