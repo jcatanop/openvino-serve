@@ -51,7 +51,7 @@ scripts/fetch_openvino_genai.sh     # descarga OpenVINO GenAI 2026.4 en third_pa
 cmake -S . -B build
 cmake --build build -j
 ./build/ov-serve --help
-./build/ov-serve --version     # ov-serve 0.3.1 (commit abc1234)
+./build/ov-serve --version     # ov-serve 0.3.2 (commit abc1234)
 ```
 
 ### Versionado
@@ -95,8 +95,9 @@ todos los submodelos).
   (`<tool_call>{...}</tool_call>`) y Gemma 4 (`<|tool_call>call:nombre{...}<tool_call|>`). Si el modelo responde
   la llamada como JSON suelto (qwen2.5-coder lo hace a menudo, a veces dentro de ```json; Gemma 4 a veces como
   `{"tool_calls":[...]}`), también se acepta, pero solo si toda la respuesta es ese JSON y el nombre es de una
-  herramienta declarada. Si una cadena queda sin cerrar antes de un salto de línea literal (algo imposible en
-  JSON válido), se cierra ahí. En streaming las
+  herramienta declarada. Los saltos de línea y tabuladores literales dentro de cadenas se escapan; nunca se
+  cierra ni trunca una cadena: si el JSON sigue roto, la respuesta se queda en `content` (el cliente puede
+  pedir que se repita). En streaming las
   llamadas van en el fragmento en que se completan. Los turnos `assistant` con `tool_calls` y `role:"tool"`
   (con `tool_name`) se renderizan con la plantilla. Si la plantilla no admite tools: 400
   `"<modelo> does not support tools"`.

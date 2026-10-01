@@ -297,9 +297,11 @@ bool OutputParser::collect_calls(const json& j, json& calls) const {
     return true;
 }
 
-// En JSON una cadena no puede contener un salto de linea literal (se escribe \n). Si aparece uno dentro de
-// una cadena es que el modelo olvido cerrarla: se cierra ahi. Devuelve vacio si no hay nada que reparar.
-static std::string close_strings_at_newlines(const std::string& text) {
+// En JSON una cadena no puede contener saltos de linea ni tabuladores literales, pero los modelos los meten a
+// menudo en el contenido de archivos de varias lineas: se escapan (\n, \r, \t) sin cortar nada. Si aun asi el
+// JSON no cierra, la salida esta rota y se deja como texto (nunca se trunca una cadena).
+// Devuelve vacio si no hay nada que reparar.
+static std::string escape_raw_controls_in_strings(const std::string& text) {
     std::string out;
     bool in_str = false, esc = false, changed = false;
     for (char c : text) {
@@ -307,10 +309,10 @@ static std::string close_strings_at_newlines(const std::string& text) {
             if (esc) esc = false;
             else if (c == '\\') esc = true;
             else if (c == '"') in_str = false;
-            else if (c == '\n') {
-                out += '"';
-                in_str = false;
+            else if (c == '\n' || c == '\r' || c == '\t') {
+                out += c == '\n' ? "\\n" : c == '\r' ? "\\r" : "\\t";
                 changed = true;
+                continue;
             }
         } else if (c == '"') {
             in_str = true;
@@ -322,7 +324,7 @@ static std::string close_strings_at_newlines(const std::string& text) {
 
 bool OutputParser::parse_bare_json(const std::string& text) {
     if (parse_bare_json_once(text)) return true;
-    auto repaired = close_strings_at_newlines(text);
+    auto repaired = escape_raw_controls_in_strings(text);
     return !repaired.empty() && parse_bare_json_once(repaired);
 }
 
