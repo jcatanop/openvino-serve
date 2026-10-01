@@ -55,6 +55,8 @@ private:
     void close_tool();
     std::string filter_bare_json(const std::string& content, bool final);
     bool parse_bare_json(const std::string& text);
+    bool parse_bare_json_once(const std::string& text);
+    bool collect_calls(const nlohmann::json& j, nlohmann::json& calls) const;
 
     TemplateTraits t_;
     std::string tool_start_, tool_end_;

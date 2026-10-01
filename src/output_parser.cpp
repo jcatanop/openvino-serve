@@ -278,7 +278,55 @@ std::string OutputParser::filter_bare_json(const std::string& content, bool fina
 
 // Acepta la respuesta solo si esta formada por objetos JSON de llamada (con nombre declarado)
 // y, alrededor, nada mas que vallas ```lang, etiquetas <tag>/</tag>, corchetes, comas y espacios.
+// Una llamada suelta puede venir como {"name","arguments"}, {"function":{...}} o envuelta en
+// {"tool_calls":[...]} (Gemma 4 lo hace a veces en vez de usar su formato nativo).
+bool OutputParser::collect_calls(const json& j, json& calls) const {
+    if (!j.is_object()) return false;
+    if (auto it = j.find("tool_calls"); it != j.end()) {
+        if (!it->is_array() || it->empty()) return false;
+        for (auto& item : *it)
+            if (!collect_calls(item, calls)) return false;
+        return true;
+    }
+    const json& fn = j.contains("function") && j["function"].is_object() ? j["function"] : j;
+    json call = parse_tool_call(ToolFormat::Hermes, fn.dump());
+    if (call.is_null()) return false;
+    std::string name = call["function"]["name"];
+    if (std::find(tool_names_.begin(), tool_names_.end(), name) == tool_names_.end()) return false;
+    calls.push_back(std::move(call));
+    return true;
+}
+
+// En JSON una cadena no puede contener un salto de linea literal (se escribe \n). Si aparece uno dentro de
+// una cadena es que el modelo olvido cerrarla: se cierra ahi. Devuelve vacio si no hay nada que reparar.
+static std::string close_strings_at_newlines(const std::string& text) {
+    std::string out;
+    bool in_str = false, esc = false, changed = false;
+    for (char c : text) {
+        if (in_str) {
+            if (esc) esc = false;
+            else if (c == '\\') esc = true;
+            else if (c == '"') in_str = false;
+            else if (c == '\n') {
+                out += '"';
+                in_str = false;
+                changed = true;
+            }
+        } else if (c == '"') {
+            in_str = true;
+        }
+        out += c;
+    }
+    return changed ? out : std::string();
+}
+
 bool OutputParser::parse_bare_json(const std::string& text) {
+    if (parse_bare_json_once(text)) return true;
+    auto repaired = close_strings_at_newlines(text);
+    return !repaired.empty() && parse_bare_json_once(repaired);
+}
+
+bool OutputParser::parse_bare_json_once(const std::string& text) {
     std::vector<std::string> objects;
     std::string rest;
     for (size_t i = 0; i < text.size();) {
@@ -324,11 +372,8 @@ bool OutputParser::parse_bare_json(const std::string& text) {
     }
     json calls = json::array();
     for (auto& obj : objects) {
-        json call = parse_tool_call(ToolFormat::Hermes, obj);
-        if (call.is_null()) return false;
-        std::string name = call["function"]["name"];
-        if (std::find(tool_names_.begin(), tool_names_.end(), name) == tool_names_.end()) return false;
-        calls.push_back(std::move(call));
+        auto j = json::parse(obj, nullptr, false);
+        if (j.is_discarded() || !collect_calls(j, calls)) return false;
     }
     for (auto& c : calls) tool_calls_.push_back(std::move(c));
     return true;

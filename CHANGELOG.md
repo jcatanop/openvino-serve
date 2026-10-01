@@ -3,6 +3,19 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versionado [SemVer](https://semver.org/lang/es/).
 La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` en `CMakeLists.txt`.
 
+## [0.3.1] - 2026-10-01
+
+### Corregido
+- Sin `options.seed` la generación usaba siempre la semilla 0 de GenAI: con muestreo, la misma petición daba la
+  misma respuesta y un fallo del modelo se repetía idéntico en cada reintento. Ahora la semilla es aleatoria
+  (como en Ollama).
+- Llamadas a herramientas escritas como texto `{"tool_calls":[{"name":..,"arguments":..}]}` (Gemma 4) o con
+  `{"function":{...}}` no se reconocían. Además, si el modelo deja una cadena sin cerrar antes de un salto de
+  línea literal, se cierra ahí en vez de devolver el JSON roto como texto.
+
+### Añadido
+- `OVS_LOG_RAW=1`: registra en stderr la salida en crudo de cada generación.
+
 ## [0.3.0] - 2026-09-30
 
 Embeddings para la búsqueda por significado (RAG) de los clientes.

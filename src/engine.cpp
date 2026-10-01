@@ -1,8 +1,10 @@
 #include "engine.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <openvino/genai/llm_pipeline.hpp>
 #include <openvino/genai/rag/text_embedding_pipeline.hpp>
 #include <openvino/genai/text_streamer.hpp>
@@ -177,7 +179,11 @@ static ov::genai::GenerationConfig make_config(ov::genai::GenerationConfig cfg, 
         cfg.presence_penalty = it->get<float>();
     if (auto it = o.find("frequency_penalty"); it != o.end() && it->is_number())
         cfg.frequency_penalty = it->get<float>();
-    if (auto it = o.find("seed"); it != o.end() && it->is_number_integer()) cfg.rng_seed = it->get<size_t>();
+    // GenAI usa rng_seed=0 fijo: con muestreo, la misma peticion daria siempre la misma respuesta (y el mismo
+    // fallo en cada reintento). Ollama usa una semilla aleatoria salvo que se pida una con options.seed.
+    if (auto it = o.find("seed"); it != o.end() && it->is_number_integer() && it->get<int64_t>() >= 0)
+        cfg.rng_seed = it->get<size_t>();
+    else cfg.rng_seed = std::random_device{}();
     if (auto it = o.find("stop"); it != o.end()) {
         if (it->is_string()) cfg.stop_strings.insert(it->get<std::string>());
         if (it->is_array())
@@ -283,7 +289,15 @@ GenerateResult Engine::generate(const GenerateRequest& req, const ChunkCallback&
         if (sd.content.empty() && sd.thinking.empty() && sd.tool_calls.empty()) return true;
         return on_chunk(sd);
     };
+    // OVS_LOG_RAW=1: registrar la salida tal cual la decodifica GenAI (con tokens especiales si se conservan),
+    // para depurar el parseo de razonamiento y llamadas a herramientas.
+    static const bool log_raw = [] {
+        const char* v = std::getenv("OVS_LOG_RAW");
+        return v && *v && std::string(v) != "0";
+    }();
+    std::string raw;
     auto callback = [&](std::string chunk) {
+        if (log_raw) raw += chunk;
         return emit(parser.feed(chunk)) ? ov::genai::StreamingStatus::RUNNING : ov::genai::StreamingStatus::STOP;
     };
 
@@ -331,6 +345,7 @@ GenerateResult Engine::generate(const GenerateRequest& req, const ChunkCallback&
     else run(*pipe_);
     emit(parser.finish());
     r.tool_calls = parser.tool_calls();
+    if (log_raw) std::cerr << "[engine] salida en crudo de " << req.model << ":\n" << raw << "\n[engine] fin\n";
 
     r.total_duration = ns_between(t_start, steady::now());
 

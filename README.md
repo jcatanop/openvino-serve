@@ -51,7 +51,7 @@ scripts/fetch_openvino_genai.sh     # descarga OpenVINO GenAI 2026.4 en third_pa
 cmake -S . -B build
 cmake --build build -j
 ./build/ov-serve --help
-./build/ov-serve --version     # ov-serve 0.3.0 (commit abc1234)
+./build/ov-serve --version     # ov-serve 0.3.1 (commit abc1234)
 ```
 
 ### Versionado
@@ -78,6 +78,10 @@ curl localhost:11434/v1/chat/completions -d '{"model":"qwen2.5-1.5b-int4","messa
 
 Opciones de Ollama soportadas en `options`: `num_predict`, `temperature`, `top_p`, `top_k`, `min_p`,
 `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`.
+Sin `seed` se usa una semilla aleatoria en cada petición, como Ollama (GenAI usaría siempre la misma).
+
+Depuración: con `OVS_LOG_RAW=1` el servidor escribe en stderr la salida de cada generación tal como la
+decodifica GenAI, con los tokens especiales que se conservan (útil para ver por qué no se reconoce una llamada).
 
 ### Herramientas, salida estructurada y razonamiento
 
@@ -89,8 +93,10 @@ todos los submodelos).
 - **`tools`**: se pasan a la plantilla de chat del modelo y su salida se convierte en `message.tool_calls`
   (`arguments` como objeto), igual que Ollama. Formatos reconocidos por la plantilla: Hermes/Qwen
   (`<tool_call>{...}</tool_call>`) y Gemma 4 (`<|tool_call>call:nombre{...}<tool_call|>`). Si el modelo responde
-  la llamada como JSON suelto (qwen2.5-coder lo hace a menudo, a veces dentro de ```json), también se acepta,
-  pero solo si toda la respuesta es ese JSON y el nombre es de una herramienta declarada. En streaming las
+  la llamada como JSON suelto (qwen2.5-coder lo hace a menudo, a veces dentro de ```json; Gemma 4 a veces como
+  `{"tool_calls":[...]}`), también se acepta, pero solo si toda la respuesta es ese JSON y el nombre es de una
+  herramienta declarada. Si una cadena queda sin cerrar antes de un salto de línea literal (algo imposible en
+  JSON válido), se cierra ahí. En streaming las
   llamadas van en el fragmento en que se completan. Los turnos `assistant` con `tool_calls` y `role:"tool"`
   (con `tool_name`) se renderizan con la plantilla. Si la plantilla no admite tools: 400
   `"<modelo> does not support tools"`.
