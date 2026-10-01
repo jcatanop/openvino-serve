@@ -51,7 +51,7 @@ scripts/fetch_openvino_genai.sh     # descarga OpenVINO GenAI 2026.4 en third_pa
 cmake -S . -B build
 cmake --build build -j
 ./build/ov-serve --help
-./build/ov-serve --version     # ov-serve 0.3.2 (commit abc1234)
+./build/ov-serve --version     # ov-serve 0.3.3 (commit abc1234)
 ```
 
 ### Versionado
@@ -101,8 +101,13 @@ todos los submodelos).
   llamadas van en el fragmento en que se completan. Los turnos `assistant` con `tool_calls` y `role:"tool"`
   (con `tool_name`) se renderizan con la plantilla. Si la plantilla no admite tools: 400
   `"<modelo> does not support tools"`.
-- **`format`**: `"json"` o un esquema JSON; la generación se restringe con `StructuredOutputConfig` (xgrammar).
-  En OpenAI, `response_format` (`json_object` / `json_schema`).
+- **`format`**: `"json"` o un esquema JSON. Como Ollama, el esquema se convierte en una gramática propia
+  (`src/json_grammar.cpp`, EBNF de xgrammar vía `StructuredOutputConfig::grammar`): las propiedades salen en el
+  orden del esquema y los espacios entre elementos están acotados (`"" | " " | "\n" [ \t]{0,20}`). Con el modo
+  `json_schema` de xgrammar los espacios eran libres y un modelo con muestreo podía quedarse emitiendo espacios
+  hasta `num_predict`. Admite `type`, `properties`/`required`, `items`/`minItems`/`maxItems`, `enum`, `const`,
+  `anyOf`/`oneOf`, `$ref` (`#/$defs`, `#/definitions`) y `minLength`/`maxLength`; lo demás se acepta como cualquier
+  valor. En OpenAI, `response_format` (`json_object` / `json_schema`).
 - **`think`**: activa/desactiva el razonamiento en plantillas que lo admiten (`enable_thinking`, p. ej. Gemma 4);
   el razonamiento va en `message.thinking` (`reasoning_content` en OpenAI), no en `content`. En modelos sin
   razonamiento, `think:true` da 400 `"<modelo>" does not support thinking`.
@@ -138,6 +143,7 @@ src/engine.cpp          LLMPipeline/VLMPipeline (1 a la vez) + TextEmbeddingPipe
                         mapeo de opciones -> GenerationConfig, streaming por callback, métricas
 src/model_registry.cpp  descubrimiento de modelos (IR, GGUF, almacén de Ollama) y lectura de la plantilla
 src/output_parser.cpp   separa en streaming contenido, razonamiento y llamadas a herramientas
+src/json_grammar.cpp    esquema JSON -> gramática EBNF para format
 src/image.cpp           base64 -> imagen RGB (stb_image) -> ov::Tensor para VLMPipeline
 ```
 

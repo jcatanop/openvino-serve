@@ -3,6 +3,15 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versionado [SemVer](https://semver.org/lang/es/).
 La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` en `CMakeLists.txt`.
 
+## [0.3.3] - 2026-10-01
+
+### Corregido
+- `format` con esquema JSON: el modo `json_schema` de xgrammar admite espacios en blanco sin límite y, con la
+  semilla aleatoria, Gemma 4 podía quedarse emitiendo tabuladores hasta `num_predict` (JSON sin cerrar). Ahora el
+  esquema se convierte en una gramática EBNF propia, como hace Ollama, con los espacios acotados.
+- Las propiedades de `format` salían en orden alfabético (el JSON se parseaba con claves ordenadas) en vez de en
+  el orden del esquema.
+
 ## [0.3.2] - 2026-10-01
 
 ### Cambiado

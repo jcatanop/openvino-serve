@@ -41,7 +41,7 @@ struct GenerateRequest {
     bool raw = false;                                   // sin plantilla de chat
     nlohmann::json options = nlohmann::json::object();  // opciones estilo Ollama
     nlohmann::json tools = nlohmann::json::array();     // definiciones de herramientas (/api/chat)
-    nlohmann::json format;                              // "json" o un esquema JSON (salida estructurada)
+    nlohmann::ordered_json format;                      // "json" o un esquema JSON; ordered: respeta el orden de las propiedades
     std::optional<bool> think;                          // razonamiento: activarlo/desactivarlo
     std::vector<std::string> images_b64;                // imagenes tal como llegan (base64 / data URL)
     std::vector<ov::Tensor> images;                     // ya decodificadas (RGB u8 [1,H,W,3]) para VLMPipeline

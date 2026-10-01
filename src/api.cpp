@@ -139,7 +139,6 @@ GenerateRequest parse_ollama_request(const json& body, bool chat) {
     req.options = body.value("options", json::object());
     req.keep_alive = parse_keep_alive(body);
     if (chat && body.contains("tools") && body["tools"].is_array()) req.tools = body["tools"];
-    if (body.contains("format")) req.format = body["format"];
     // think: bool, o "low"/"medium"/"high" (gpt-oss) que aqui equivalen a activarlo.
     if (auto it = body.find("think"); it != body.end()) {
         if (it->is_boolean()) req.think = it->get<bool>();
@@ -161,12 +160,27 @@ void decode_images(GenerateRequest& req) {
     req.images_b64.clear();
 }
 
+// format se vuelve a leer del cuerpo original con ordered_json: json ordena las claves alfabeticamente y la
+// salida estructurada debe seguir el orden de las propiedades del esquema, como en Ollama.
+void read_format(GenerateRequest& req, const std::string& raw_body, bool openai) {
+    auto body = nlohmann::ordered_json::parse(raw_body, nullptr, false);
+    if (body.is_discarded() || !body.is_object()) return;
+    if (!openai) {
+        if (body.contains("format")) req.format = body["format"];
+        return;
+    }
+    auto it = body.find("response_format");
+    if (it != body.end() && it->is_object() && it->value("type", "") == "json_schema" && it->contains("json_schema"))
+        req.format = (*it)["json_schema"].value("schema", nlohmann::ordered_json::object());
+}
+
 // Streaming NDJSON: cada linea es un objeto JSON, la ultima con "done": true.
 void handle_ollama(const httplib::Request& httpreq, httplib::Response& res, Engine& engine, bool chat) {
     json body = json::parse(httpreq.body, nullptr, false);
     if (body.is_discarded()) return send_error(res, 400, "invalid JSON body");
 
     GenerateRequest req = parse_ollama_request(body, chat);
+    read_format(req, httpreq.body, false);
     if (req.model.empty()) return send_error(res, 400, "model is required");
 
     auto base = [model = req.model](bool done) {
@@ -311,16 +325,16 @@ GenerateRequest parse_openai_request(const json& body) {
     if (auto it = body.find("response_format"); it != body.end() && it->is_object()) {
         std::string type = it->value("type", "");
         if (type == "json_object") req.format = "json";
-        else if (type == "json_schema" && it->contains("json_schema"))
-            req.format = (*it)["json_schema"].value("schema", json::object());
     }
     return req;
 }
+
 
 void handle_openai_chat(const httplib::Request& httpreq, httplib::Response& res, Engine& engine) {
     json body = json::parse(httpreq.body, nullptr, false);
     if (body.is_discarded()) return send_error(res, 400, "invalid JSON body");
     GenerateRequest req = parse_openai_request(body);
+    read_format(req, httpreq.body, true);
     if (req.model.empty()) return send_error(res, 400, "model is required");
     try {
         engine.validate(req);

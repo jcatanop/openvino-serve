@@ -10,6 +10,7 @@
 #include <openvino/genai/text_streamer.hpp>
 #include <openvino/genai/visual_language/pipeline.hpp>
 
+#include "json_grammar.hpp"
 #include "util.hpp"
 
 using json = nlohmann::json;
@@ -225,15 +226,23 @@ static ov::genai::ChatHistory to_history(const json& messages, const std::string
     return ov::genai::ChatHistory(ov::genai::JsonContainer::from_json_string(msgs.dump()));
 }
 
-static bool has_format(const json& f) { return !f.is_null() && !(f.is_string() && f.get<std::string>().empty()); }
+static bool has_format(const nlohmann::ordered_json& f) {
+    return !f.is_null() && !(f.is_string() && f.get<std::string>().empty());
+}
 
-// format de Ollama: "json" (cualquier objeto JSON) o un esquema JSON.
-static void apply_format(ov::genai::GenerationConfig& cfg, const json& format, const std::string& model) {
+// format de Ollama: "json" (cualquier objeto JSON) o un esquema JSON. Se traduce a una gramatica EBNF propia
+// (ver json_grammar.hpp) en lugar del modo json_schema de xgrammar, que admite espacios sin limite.
+static void apply_format(ov::genai::GenerationConfig& cfg, const nlohmann::ordered_json& format,
+                         const std::string& model) {
     if (!has_format(format)) return;
     ov::genai::StructuredOutputConfig so;
-    if (format.is_string() && format.get<std::string>() == "json") so.json_schema = R"({"type":"object"})";
-    else if (format.is_object()) so.json_schema = format.dump();
-    else throw Unsupported("invalid format for " + model + ": expected \"json\" or a JSON schema");
+    try {
+        if (format.is_string() && format.get<std::string>() == "json") so.grammar = json_object_ebnf();
+        else if (format.is_object()) so.grammar = json_schema_to_ebnf(format);
+        else throw InvalidSchema("expected \"json\" or a JSON schema");
+    } catch (const InvalidSchema& e) {
+        throw Unsupported("invalid format for " + model + ": " + e.what());
+    }
     cfg.structured_output_config = so;
 }
 
