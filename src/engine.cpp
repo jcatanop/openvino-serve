@@ -257,7 +257,7 @@ static void check_traits(const GenerateRequest& req, const TemplateTraits& t) {
 
 static bool has_images(const GenerateRequest& req) { return !req.images.empty() || !req.images_b64.empty(); }
 
-void Engine::validate(const GenerateRequest& req) const {
+ModelInfo Engine::validate(const GenerateRequest& req) const {
     auto info = registry_.find(req.model);
     if (!info) throw ModelNotFound("model '" + req.model + "' not found");
     if (info->embedding)
@@ -265,18 +265,17 @@ void Engine::validate(const GenerateRequest& req) const {
     if (has_images(req) && !info->vlm) throw Unsupported(req.model + " does not support images");
     // Con la plantilla en disco se evita cargar un modelo en balde; los GGUF se comprueban al cargar.
     if (auto tpl = read_chat_template(*info); !tpl.empty()) check_traits(req, analyze_template(tpl));
+    return *info;
 }
 
 GenerateResult Engine::generate(const GenerateRequest& req, const ChunkCallback& on_chunk) {
-    validate(req);
-    auto info = registry_.find(req.model);
-    if (!info) throw ModelNotFound("model '" + req.model + "' not found");
+    const ModelInfo info = validate(req);
     const bool use_tools = uses_tools(req);
 
     std::lock_guard g(mtx_);
     auto t_start = steady::now();
     GenerateResult r;
-    r.load_duration = ensure_loaded(*info);
+    r.load_duration = ensure_loaded(info);
     check_traits(req, traits_);
 
     // La salida pasa por OutputParser: separa razonamiento y llamadas a herramientas del contenido.
@@ -416,16 +415,6 @@ int64_t Engine::load_only(const std::string& model, std::optional<std::chrono::s
     auto ns = ensure_loaded(*info);
     touch(keep_alive);
     return ns;
-}
-
-void Engine::unload(const std::string& model) {
-    const auto name = ModelRegistry::normalize(model);
-    {
-        std::lock_guard g(mtx_);
-        if (current_ && current_->model.name == name) clear_model();
-    }
-    std::lock_guard g(emb_mtx_);
-    if (emb_current_ && emb_current_->model.name == name) clear_embedder();
 }
 
 std::vector<LoadedModelInfo> Engine::loaded() const {

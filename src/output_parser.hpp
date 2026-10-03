@@ -31,7 +31,6 @@ public:
     struct Delta {
         std::string content;
         std::string thinking;
-        bool empty() const { return content.empty() && thinking.empty(); }
     };
 
     OutputParser(const TemplateTraits& traits, bool parse_tools, bool thinking_open = false);

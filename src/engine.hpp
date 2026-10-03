@@ -110,9 +110,9 @@ public:
 
     GenerateResult generate(const GenerateRequest& req, const ChunkCallback& on_chunk);
 
-    // Comprueba modelo y capacidades sin cargarlo (ModelNotFound / Unsupported). Sirve para
-    // responder 404/400 antes de empezar un stream; generate() vuelve a comprobarlo tras cargar.
-    void validate(const GenerateRequest& req) const;
+    // Comprueba modelo y capacidades sin cargarlo (ModelNotFound / Unsupported) y devuelve el modelo. Sirve
+    // para responder 404/400 antes de empezar un stream; generate() vuelve a comprobarlo tras cargar.
+    ModelInfo validate(const GenerateRequest& req) const;
 
     // Embeddings con el modelo de embeddings, que ocupa su propio hueco: puede estar cargado a la vez
     // que el de chat (un RAG no obliga a recargar el LLM) y tiene su propio keep_alive.
@@ -120,7 +120,6 @@ public:
 
     // Carga (o descarga si keep_alive == 0) sin generar. Devuelve load_duration en ns.
     int64_t load_only(const std::string& model, std::optional<std::chrono::seconds> keep_alive);
-    void unload(const std::string& model);
 
     std::vector<LoadedModelInfo> loaded() const;
     const EngineConfig& config() const { return cfg_; }
@@ -143,7 +142,7 @@ private:
     mutable std::mutex mtx_;
     mutable std::mutex state_mtx_;
     std::unique_ptr<ov::genai::LLMPipeline> pipe_;  // modelos de texto
-    std::unique_ptr<ov::genai::VLMPipeline> vlm_;   // modelos multimodales (por ahora solo texto)
+    std::unique_ptr<ov::genai::VLMPipeline> vlm_;   // modelos multimodales (texto e imagenes)
     std::optional<LoadedModelInfo> current_;
     TemplateTraits traits_;  // capacidades de la plantilla del modelo cargado
 
