@@ -12,6 +12,7 @@
 #include <vector>
 #include <string>
 #include <thread>
+#include <unordered_map>
 
 #include "model_registry.hpp"
 #include "output_parser.hpp"
@@ -145,6 +146,9 @@ private:
     std::unique_ptr<ov::genai::VLMPipeline> vlm_;   // modelos multimodales (texto e imagenes)
     std::optional<LoadedModelInfo> current_;
     TemplateTraits traits_;  // capacidades de la plantilla del modelo cargado
+    // Tokens que el detokenizador decodifica como U+FFFD aunque son texto (ver literal_tokens en engine.cpp):
+    // id -> texto que hay que emitir en su lugar.
+    std::unordered_map<int64_t, std::string> literal_tokens_;
 
     // Hueco de embeddings: emb_mtx_ serializa carga/uso; emb_current_ se escribe con emb_mtx_ y state_mtx_.
     mutable std::mutex emb_mtx_;

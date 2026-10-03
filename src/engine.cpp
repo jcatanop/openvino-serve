@@ -1,5 +1,6 @@
 #include "engine.hpp"
 
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -103,6 +104,7 @@ int64_t Engine::ensure_embedder(const ModelInfo& info) {
 void Engine::clear_model() {
     pipe_.reset();
     vlm_.reset();
+    literal_tokens_.clear();
     std::lock_guard s(state_mtx_);
     current_.reset();
 }
@@ -120,6 +122,58 @@ std::filesystem::path Engine::gguf_link(const ModelInfo& info) const {
     return link;
 }
 
+// openvino_tokenizers (ByteFallback) toma cualquier token de 6 caracteres "<xxxx>" por un byte "<0xHH>" y lo
+// decodifica como U+FFFD. Gemma 4 tiene tokens propios para <html>, <body>, </div>, <span>, <code>... y las webs
+// que escribe salian con esas etiquetas rotas. Se detectan al cargar (forma sospechosa y decode con U+FFFD).
+static std::unordered_map<int64_t, std::string> literal_tokens(ov::genai::Tokenizer tok) {
+    static const std::string kReplacement = "\xEF\xBF\xBD";
+    std::unordered_map<int64_t, std::string> out;
+    std::vector<std::string> vocab;
+    try {
+        vocab = tok.get_vocab_vector();
+    } catch (const std::exception&) {
+        return out;  // sin detokenizador con vocabulario: nada que corregir
+    }
+    auto hex = [](char c) { return std::isxdigit(static_cast<unsigned char>(c)) != 0; };
+    for (size_t id = 0; id < vocab.size(); ++id) {
+        const std::string& v = vocab[id];
+        if (v.size() != 6 || v.front() != '<' || v.back() != '>') continue;
+        if (v[1] == '0' && v[2] == 'x' && hex(v[3]) && hex(v[4])) continue;  // byte de verdad
+        if (v.find(kReplacement) != std::string::npos) continue;
+        auto text = tok.decode(std::vector<int64_t>{static_cast<int64_t>(id)}, ov::genai::skip_special_tokens(false));
+        if (text.find(kReplacement) != std::string::npos) out[static_cast<int64_t>(id)] = v;
+    }
+    return out;
+}
+
+// TextStreamer que emite tal cual los tokens de literal_tokens: vacia lo pendiente, envia el texto del token y
+// sigue con un TextStreamer nuevo (asi el decodificado incremental nunca ve esos tokens).
+class LiteralTokenStreamer : public ov::genai::StreamerBase {
+public:
+    using Callback = std::function<ov::genai::StreamingStatus(std::string)>;
+    LiteralTokenStreamer(ov::genai::Tokenizer tok, Callback cb, ov::AnyMap params,
+                         const std::unordered_map<int64_t, std::string>& literals)
+        : tok_(std::move(tok)), cb_(std::move(cb)), params_(std::move(params)), literals_(literals) {
+        reset();
+    }
+    ov::genai::StreamingStatus write(int64_t token) override {
+        auto it = literals_.find(token);
+        if (it == literals_.end()) return inner_->write(token);
+        inner_->end();
+        reset();
+        return cb_(it->second);
+    }
+    void end() override { inner_->end(); }
+
+private:
+    void reset() { inner_ = std::make_unique<ov::genai::TextStreamer>(tok_, cb_, params_); }
+    ov::genai::Tokenizer tok_;
+    Callback cb_;
+    ov::AnyMap params_;
+    const std::unordered_map<int64_t, std::string>& literals_;
+    std::unique_ptr<ov::genai::TextStreamer> inner_;
+};
+
 int64_t Engine::ensure_loaded(const ModelInfo& info) {
     if (current_ && current_->model.name == info.name && (pipe_ || vlm_)) return 0;
 
@@ -133,7 +187,11 @@ int64_t Engine::ensure_loaded(const ModelInfo& info) {
     if (info.vlm) vlm_ = std::make_unique<ov::genai::VLMPipeline>(info.path, cfg_.device, props);
     else pipe_ = std::make_unique<ov::genai::LLMPipeline>(gguf_link(info), cfg_.device, props);
     auto t1 = steady::now();
-    traits_ = analyze_template(vlm_ ? vlm_->get_tokenizer().get_chat_template() : pipe_->get_tokenizer().get_chat_template());
+    auto tokenizer = vlm_ ? vlm_->get_tokenizer() : pipe_->get_tokenizer();
+    traits_ = analyze_template(tokenizer.get_chat_template());
+    literal_tokens_ = literal_tokens(tokenizer);
+    if (!literal_tokens_.empty())
+        std::cerr << "[engine] " << literal_tokens_.size() << " tokens con forma de byte se emitiran como texto\n";
     std::cerr << "[engine] cargado en " << ns_between(t0, t1) / 1'000'000 << " ms\n";
 
     std::lock_guard s(state_mtx_);
@@ -322,9 +380,12 @@ GenerateResult Engine::generate(const GenerateRequest& req, const ChunkCallback&
         apply_format(cfg, req.format, req.model);
         // Si las marcas (<|tool_call>, <|channel>...) son tokens especiales hay que conservarlas al decodificar.
         ov::genai::StreamerVariant streamer;
-        if (traits_.needs_special_tokens)
-            streamer = std::make_shared<ov::genai::TextStreamer>(p.get_tokenizer(), callback,
-                                                                 ov::AnyMap{ov::genai::skip_special_tokens(false)});
+        ov::AnyMap detok;
+        if (traits_.needs_special_tokens) detok = {ov::genai::skip_special_tokens(false)};
+        if (!literal_tokens_.empty())
+            streamer = std::make_shared<LiteralTokenStreamer>(p.get_tokenizer(), callback, detok, literal_tokens_);
+        else if (traits_.needs_special_tokens)
+            streamer = std::make_shared<ov::genai::TextStreamer>(p.get_tokenizer(), callback, detok);
         else streamer = std::function<ov::genai::StreamingStatus(std::string)>(callback);
 
         auto chat_history = [&](const json& msgs) {
