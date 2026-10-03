@@ -3,6 +3,14 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versionado [SemVer](https://semver.org/lang/es/).
 La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` en `CMakeLists.txt`.
 
+## [0.3.5] - 2026-10-03
+
+### Corregido
+- Gemma 4 escribía algunas etiquetas HTML como `�` (U+FFFD): `<body>`, `</div>`, `<html>`, `<span>`, `<code>`,
+  `</sub>`, `</sup>`... El detokenizador de openvino_tokenizers (ByteFallback) toma cualquier token de 6
+  caracteres `<xxxx>` por un byte `<0xHH>`. Al cargar el modelo se detectan esos tokens (10 en gemma4-e4b) y el
+  streamer los emite tal cual, en `content` y en los argumentos de las llamadas. Detectado por ov-client.
+
 ## [0.3.4] - 2026-10-03
 
 ### Corregido
