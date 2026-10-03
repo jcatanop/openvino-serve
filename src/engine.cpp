@@ -36,15 +36,13 @@ void Engine::reaper_loop() {
         auto expired = [](const std::optional<LoadedModelInfo>& m) {
             return m && !m->never_expires && std::chrono::system_clock::now() >= m->expires_at;
         };
-        {
-            std::lock_guard g(mtx_);
-            if (expired(current_)) {
-                std::cerr << "[engine] keep_alive vencido, descargando " << current_->model.name << "\n";
-                clear_model();
-            }
+        // try_lock: si hay una generacion en curso el modelo esta en uso (y se renovara al terminar); esperarla
+        // aqui retrasaria tambien la descarga del otro hueco.
+        if (std::unique_lock g(mtx_, std::try_to_lock); g && expired(current_)) {
+            std::cerr << "[engine] keep_alive vencido, descargando " << current_->model.name << "\n";
+            clear_model();
         }
-        std::lock_guard g(emb_mtx_);
-        if (expired(emb_current_)) {
+        if (std::unique_lock g(emb_mtx_, std::try_to_lock); g && expired(emb_current_)) {
             std::cerr << "[engine] keep_alive vencido, descargando " << emb_current_->model.name << "\n";
             clear_embedder();
         }
@@ -232,17 +230,24 @@ static bool has_format(const nlohmann::ordered_json& f) {
 
 // format de Ollama: "json" (cualquier objeto JSON) o un esquema JSON. Se traduce a una gramatica EBNF propia
 // (ver json_grammar.hpp) en lugar del modo json_schema de xgrammar, que admite espacios sin limite.
-static void apply_format(ov::genai::GenerationConfig& cfg, const nlohmann::ordered_json& format,
-                         const std::string& model) {
-    if (!has_format(format)) return;
-    ov::genai::StructuredOutputConfig so;
+// Vacio si no hay format; Unsupported (400) si no es valido.
+static std::string format_grammar(const nlohmann::ordered_json& format, const std::string& model) {
+    if (!has_format(format)) return {};
     try {
-        if (format.is_string() && format.get<std::string>() == "json") so.grammar = json_object_ebnf();
-        else if (format.is_object()) so.grammar = json_schema_to_ebnf(format);
-        else throw InvalidSchema("expected \"json\" or a JSON schema");
+        if (format.is_string() && format.get<std::string>() == "json") return json_object_ebnf();
+        if (format.is_object()) return json_schema_to_ebnf(format);
+        throw InvalidSchema("expected \"json\" or a JSON schema");
     } catch (const InvalidSchema& e) {
         throw Unsupported("invalid format for " + model + ": " + e.what());
     }
+}
+
+static void apply_format(ov::genai::GenerationConfig& cfg, const nlohmann::ordered_json& format,
+                         const std::string& model) {
+    std::string grammar = format_grammar(format, model);
+    if (grammar.empty()) return;
+    ov::genai::StructuredOutputConfig so;
+    so.grammar = std::move(grammar);
     cfg.structured_output_config = so;
 }
 
@@ -263,6 +268,7 @@ ModelInfo Engine::validate(const GenerateRequest& req) const {
     if (info->embedding)
         throw Unsupported("\"" + req.model + "\" does not support " + (req.chat ? "chat" : "generate"));
     if (has_images(req) && !info->vlm) throw Unsupported(req.model + " does not support images");
+    format_grammar(req.format, req.model);  // un format invalido es un 400, no un error a mitad del stream
     // Con la plantilla en disco se evita cargar un modelo en balde; los GGUF se comprueban al cargar.
     if (auto tpl = read_chat_template(*info); !tpl.empty()) check_traits(req, analyze_template(tpl));
     return *info;

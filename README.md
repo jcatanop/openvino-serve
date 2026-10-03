@@ -107,7 +107,8 @@ todos los submodelos).
   `json_schema` de xgrammar los espacios eran libres y un modelo con muestreo podía quedarse emitiendo espacios
   hasta `num_predict`. Admite `type`, `properties`/`required`, `items`/`minItems`/`maxItems`, `enum`, `const`,
   `anyOf`/`oneOf`, `$ref` (`#/$defs`, `#/definitions`) y `minLength`/`maxLength`; lo demás se acepta como cualquier
-  valor. En OpenAI, `response_format` (`json_object` / `json_schema`).
+  valor. En OpenAI, `response_format` (`json_object` / `json_schema`). Un `format` no válido (p. ej. `"xml"` o
+  `minItems` > `maxItems`) da 400 antes de cargar el modelo, también con streaming.
 - **`think`**: activa/desactiva el razonamiento en plantillas que lo admiten (`enable_thinking`, p. ej. Gemma 4);
   el razonamiento va en `message.thinking` (`reasoning_content` en OpenAI), no en `content`. En modelos sin
   razonamiento, `think:true` da 400 `"<modelo>" does not support thinking`.

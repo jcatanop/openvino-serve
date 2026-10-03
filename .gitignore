@@ -13,3 +13,4 @@ models/
 session.restore
 compile_commands.json
 .venv-convert/
+.claude

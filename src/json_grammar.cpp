@@ -147,7 +147,10 @@ private:
         auto max_it = s.find("maxLength");
         if (min == 0 && (max_it == s.end() || !max_it->is_number_integer())) return "string";
         std::string rep = "{" + std::to_string(min) + ",";
-        if (max_it != s.end() && max_it->is_number_integer()) rep += std::to_string(max_it->get<size_t>());
+        if (max_it != s.end() && max_it->is_number_integer()) {
+            if (max_it->get<size_t>() < min) throw InvalidSchema("minLength is greater than maxLength");
+            rep += std::to_string(max_it->get<size_t>());
+        }
         return new_rule("\"\\\"\" char" + rep + "} \"\\\"\" space");
     }
 
@@ -156,6 +159,7 @@ private:
         size_t min = s.value("minItems", size_t{0});
         std::optional<size_t> max;
         if (auto it = s.find("maxItems"); it != s.end() && it->is_number_integer()) max = it->get<size_t>();
+        if (max && *max < min) throw InvalidSchema("minItems is greater than maxItems");
         if (max && *max == 0) return new_rule("\"[\" space \"]\" space");
         std::string more = "(\",\" space " + item + ")";
         // Repeticiones del resto tras el primer elemento
@@ -216,7 +220,13 @@ private:
 
 }  // namespace
 
-std::string json_schema_to_ebnf(const ojson& schema) { return Builder(schema).build(); }
+std::string json_schema_to_ebnf(const ojson& schema) {
+    try {
+        return Builder(schema).build();
+    } catch (const nlohmann::json::exception& e) {  // p. ej. "minLength": "3"
+        throw InvalidSchema(std::string("invalid format schema: ") + e.what());
+    }
+}
 
 std::string json_object_ebnf() { return std::string("root ::= object_any\n") + kBase; }
 

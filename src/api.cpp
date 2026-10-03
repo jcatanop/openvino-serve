@@ -1,5 +1,6 @@
 #include "api.hpp"
 
+#include <cctype>
 #include <charconv>
 #include <fstream>
 #include <iostream>
@@ -28,26 +29,43 @@ void send_error(httplib::Response& res, int status, const std::string& msg) {
     send_json(res, json{{"error", msg}}, status);
 }
 
-// keep_alive de Ollama: numero (segundos) o duracion tipo "5m", "30s", "1h", "-1".
+// keep_alive de Ollama: numero (segundos) o duracion de Go ("5m", "30s", "1h30m", "1.5h", "-1m"); por
+// compatibilidad tambien una cadena sin unidad ("-1", "300") en segundos. Si no se entiende, el valor por defecto.
 std::optional<std::chrono::seconds> parse_keep_alive(const json& body) {
     auto it = body.find("keep_alive");
     if (it == body.end() || it->is_null()) return std::nullopt;
-    if (it->is_number()) return std::chrono::seconds(it->get<int64_t>());
+    if (it->is_number()) return std::chrono::seconds(static_cast<int64_t>(it->get<double>()));
     if (!it->is_string()) return std::nullopt;
-    std::string s = it->get<std::string>();
-    if (s.empty()) return std::nullopt;
-    try {
-        size_t pos = 0;
-        double v = std::stod(s, &pos);
-        std::string unit = s.substr(pos);
-        double mult = 1;
-        if (unit == "ms") mult = 0.001;
-        else if (unit == "m") mult = 60;
-        else if (unit == "h") mult = 3600;
-        return std::chrono::seconds(static_cast<int64_t>(v * mult));
-    } catch (...) {
-        return std::nullopt;
+    const std::string s = it->get<std::string>();
+    size_t i = 0;
+    double sign = 1;
+    if (i < s.size() && (s[i] == '-' || s[i] == '+')) sign = s[i++] == '-' ? -1 : 1;
+    if (i == s.size()) return std::nullopt;
+    double total = 0;
+    for (bool first = true; i < s.size(); first = false) {
+        size_t j = i;
+        while (j < s.size() && (std::isdigit(static_cast<unsigned char>(s[j])) || s[j] == '.')) ++j;
+        if (j == i) return std::nullopt;
+        double v = 0;
+        try {
+            v = std::stod(s.substr(i, j - i));
+        } catch (...) {
+            return std::nullopt;
+        }
+        size_t k = j;
+        while (k < s.size() && !std::isdigit(static_cast<unsigned char>(s[k])) && s[k] != '.') ++k;
+        const std::string unit = s.substr(j, k - j);
+        static const std::pair<const char*, double> units[] = {
+            {"h", 3600}, {"m", 60}, {"s", 1}, {"ms", 1e-3}, {"us", 1e-6}, {"µs", 1e-6}, {"ns", 1e-9}, {"", 1}};
+        double mult = -1;
+        for (auto& [name, m] : units)
+            if (unit == name) mult = m;
+        // Unidad desconocida, o numero sin unidad dentro de una duracion compuesta ("1h30").
+        if (mult < 0 || (unit.empty() && (!first || k != s.size()))) return std::nullopt;
+        total += v * mult;
+        i = k;
     }
+    return std::chrono::seconds(static_cast<int64_t>(sign * total));
 }
 
 json model_details(const ModelInfo& m) {
@@ -177,9 +195,16 @@ void read_format(GenerateRequest& req, const std::string& raw_body, bool openai)
 // Streaming NDJSON: cada linea es un objeto JSON, la ultima con "done": true.
 void handle_ollama(const httplib::Request& httpreq, httplib::Response& res, Engine& engine, bool chat) {
     json body = json::parse(httpreq.body, nullptr, false);
-    if (body.is_discarded()) return send_error(res, 400, "invalid JSON body");
+    if (body.is_discarded() || !body.is_object()) return send_error(res, 400, "invalid JSON body");
 
-    GenerateRequest req = parse_ollama_request(body, chat);
+    GenerateRequest req;
+    bool stream = true;
+    try {  // campos con un tipo inesperado ("model": 5, "stream": null...) -> 400, como Ollama
+        req = parse_ollama_request(body, chat);
+        stream = body.value("stream", true);
+    } catch (const json::exception& e) {
+        return send_error(res, 400, std::string("invalid request: ") + e.what());
+    }
     read_format(req, httpreq.body, false);
     if (req.model.empty()) return send_error(res, 400, "model is required");
 
@@ -230,7 +255,6 @@ void handle_ollama(const httplib::Request& httpreq, httplib::Response& res, Engi
         return send_error(res, 400, e.what());
     }
 
-    const bool stream = body.value("stream", true);
     if (!stream) {
         try {
             auto r = engine.generate(req, [](const StreamDelta&) { return true; });
@@ -331,11 +355,21 @@ GenerateRequest parse_openai_request(const json& body) {
 
 
 void handle_openai_chat(const httplib::Request& httpreq, httplib::Response& res, Engine& engine) {
+    auto invalid = [&](const std::string& msg) {
+        send_json(res, json{{"error", {{"message", msg}, {"type", "invalid_request_error"}}}}, 400);
+    };
     json body = json::parse(httpreq.body, nullptr, false);
-    if (body.is_discarded()) return send_error(res, 400, "invalid JSON body");
-    GenerateRequest req = parse_openai_request(body);
+    if (body.is_discarded() || !body.is_object()) return invalid("invalid JSON body");
+    GenerateRequest req;
+    bool stream = false;
+    try {
+        req = parse_openai_request(body);
+        stream = body.value("stream", false);
+    } catch (const json::exception& e) {
+        return invalid(std::string("invalid request: ") + e.what());
+    }
     read_format(req, httpreq.body, true);
-    if (req.model.empty()) return send_error(res, 400, "model is required");
+    if (req.model.empty()) return invalid("model is required");
     try {
         engine.validate(req);
         decode_images(req);
@@ -365,7 +399,7 @@ void handle_openai_chat(const httplib::Request& httpreq, httplib::Response& res,
         return out;
     };
 
-    if (!body.value("stream", false)) {
+    if (!stream) {
         try {
             auto r = engine.generate(req, [](const StreamDelta&) { return true; });
             json msg = {{"role", "assistant"}, {"content", r.tool_calls.empty() ? r.text : trim_ws(r.text)}};
@@ -462,7 +496,12 @@ void handle_embed(const httplib::Request& httpreq, httplib::Response& res, Engin
     if (body.is_discarded() || !body.is_object()) return fail(400, "invalid JSON body");
 
     EmbedRequest req;
-    req.model = body.value("model", "");
+    try {
+        req.model = body.value("model", "");
+        req.truncate = body.value("truncate", true);
+    } catch (const json::exception& e) {
+        return fail(400, std::string("invalid request: ") + e.what());
+    }
     if (req.model.empty()) return fail(400, "model is required");
     const json in = api == EmbedApi::OllamaLegacy ? body.value("prompt", json("")) : body.value("input", json());
     if (in.is_string()) {
@@ -476,7 +515,6 @@ void handle_embed(const httplib::Request& httpreq, httplib::Response& res, Engin
     } else if (!in.is_null()) {
         return fail(400, "invalid input type: expected a string or an array of strings");
     }
-    req.truncate = body.value("truncate", true);
     if (auto it = body.find("dimensions"); it != body.end() && it->is_number_integer() && it->get<int64_t>() > 0)
         req.dimensions = it->get<size_t>();
     req.keep_alive = parse_keep_alive(body);
@@ -547,8 +585,12 @@ void register_routes(httplib::Server& srv, const ModelRegistry& registry, Engine
 
     srv.Post("/api/show", [&registry](const httplib::Request& req, httplib::Response& res) {
         json body = json::parse(req.body, nullptr, false);
-        std::string name = body.is_discarded() ? "" : body.value("model", "");
-        if (name.empty() && !body.is_discarded()) name = body.value("name", "");
+        std::string name;
+        if (body.is_object()) {
+            if (auto it = body.find("model"); it != body.end() && it->is_string()) name = *it;
+            if (auto it = body.find("name"); name.empty() && it != body.end() && it->is_string()) name = *it;
+        }
+        if (name.empty()) return send_error(res, 400, "model is required");
         auto m = registry.find(name);
         if (!m) {
             std::cerr << "[api] /api/show sin modelo para body=" << req.body << "\n";

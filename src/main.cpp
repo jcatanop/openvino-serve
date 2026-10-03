@@ -40,7 +40,7 @@ std::string env_or(const char* name, std::string def) {
 
 int main(int argc, char** argv) {
     std::string host = env_or("OVS_HOST", "127.0.0.1");
-    int port = std::stoi(env_or("OVS_PORT", "11434"));
+    int port = 11434;
     std::string models_dir = env_or("OVS_MODELS", "./models");
     std::string ollama_dir = "~/.ollama/models";
     bool use_ollama = false;  // los GGUF via OpenVINO rinden peor que los IR: solo bajo demanda
@@ -49,37 +49,44 @@ int main(int argc, char** argv) {
     cfg.device = env_or("OVS_DEVICE", "CPU");
     cfg.cache_dir = "~/.cache/ov-serve";
 
-    for (int i = 1; i < argc; ++i) {
-        std::string a = argv[i];
-        auto next = [&]() -> std::string {
-            if (i + 1 >= argc) {
-                std::cerr << "Falta valor para " << a << "\n";
-                std::exit(2);
+    // std::stoi/stoul lanzan con valores no numericos ("--port abc"): mensaje y salida 2 en vez de abortar.
+    try {
+        port = std::stoi(env_or("OVS_PORT", "11434"));
+        for (int i = 1; i < argc; ++i) {
+            std::string a = argv[i];
+            auto next = [&]() -> std::string {
+                if (i + 1 >= argc) {
+                    std::cerr << "Falta valor para " << a << "\n";
+                    std::exit(2);
+                }
+                return argv[++i];
+            };
+            if (a == "--host") host = next();
+            else if (a == "--port") port = std::stoi(next());
+            else if (a == "--models-dir") models_dir = next();
+            else if (a == "--ollama") use_ollama = true;
+            else if (a == "--ollama-dir") ollama_dir = next(), use_ollama = true;
+            else if (a == "--no-ollama") use_ollama = false;  // compatibilidad: ya es el comportamiento por defecto
+            else if (a == "--device") cfg.device = next();
+            else if (a == "--cache-dir") cfg.cache_dir = next();
+            else if (a == "--keep-alive") cfg.default_keep_alive = std::chrono::seconds(std::stoll(next()));
+            else if (a == "--num-predict") cfg.default_num_predict = std::stoul(next());
+            else if (a == "--threads") threads = std::stoi(next());
+            else if (a == "-v" || a == "--version") {
+                std::cout << "ov-serve " << ovs::version_string() << "\n";
+                return 0;
+            } else if (a == "-h" || a == "--help") {
+                usage(argv[0]);
+                return 0;
+            } else {
+                std::cerr << "Opcion desconocida: " << a << "\n";
+                usage(argv[0]);
+                return 2;
             }
-            return argv[++i];
-        };
-        if (a == "--host") host = next();
-        else if (a == "--port") port = std::stoi(next());
-        else if (a == "--models-dir") models_dir = next();
-        else if (a == "--ollama") use_ollama = true;
-        else if (a == "--ollama-dir") ollama_dir = next(), use_ollama = true;
-        else if (a == "--no-ollama") use_ollama = false;  // compatibilidad: ya es el comportamiento por defecto
-        else if (a == "--device") cfg.device = next();
-        else if (a == "--cache-dir") cfg.cache_dir = next();
-        else if (a == "--keep-alive") cfg.default_keep_alive = std::chrono::seconds(std::stoll(next()));
-        else if (a == "--num-predict") cfg.default_num_predict = std::stoul(next());
-        else if (a == "--threads") threads = std::stoi(next());
-        else if (a == "-v" || a == "--version") {
-            std::cout << "ov-serve " << ovs::version_string() << "\n";
-            return 0;
-        } else if (a == "-h" || a == "--help") {
-            usage(argv[0]);
-            return 0;
-        } else {
-            std::cerr << "Opcion desconocida: " << a << "\n";
-            usage(argv[0]);
-            return 2;
         }
+    } catch (const std::logic_error& e) {  // invalid_argument / out_of_range
+        std::cerr << "Valor numerico no valido en las opciones (o en OVS_PORT): " << e.what() << "\n";
+        return 2;
     }
     cfg.cache_dir = ovs::expand_home(cfg.cache_dir);
 
