@@ -3,6 +3,24 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versionado [SemVer](https://semver.org/lang/es/).
 La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` en `CMakeLists.txt`.
 
+## [0.3.4] - 2026-10-03
+
+### Corregido
+- `keep_alive` con duraciones compuestas de Go (`"1h30m"`) se leía como 1 segundo y el modelo se descargaba
+  enseguida. Ahora se admiten `h`, `m`, `s`, `ms`, `us`, `ns`, decimales (`"1.5h"`) y combinaciones; lo que no se
+  entiende usa el valor por defecto.
+- Peticiones con un cuerpo que no es un objeto JSON o con campos de tipo inesperado (`"model": 5`,
+  `"stream": null`) devolvían un 500 vacío; ahora dan 400 con `{"error": ...}`, como Ollama. `/api/show` sin
+  modelo responde 400 `model is required`.
+- Un `format` no válido se detectaba tras cargar el modelo y, con streaming, llegaba como HTTP 200 con una línea
+  de error. Ahora es un 400 antes de cargar. `minItems` > `maxItems` y `minLength` > `maxLength` llegaban a
+  xgrammar como gramática inválida.
+- Durante una generación larga el modelo de embeddings no se descargaba al vencer su `keep_alive`.
+- `--port abc` u `OVS_PORT` no numérico abortaba el proceso con una excepción sin capturar.
+
+### Eliminado
+- Código sin uso: `Engine::unload()` y `OutputParser::Delta::empty()`.
+
 ## [0.3.3] - 2026-10-01
 
 ### Corregido
