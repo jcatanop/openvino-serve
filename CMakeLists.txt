@@ -46,7 +46,8 @@ add_executable(ov-serve
   src/image.cpp
   src/json_grammar.cpp
   src/banner.cpp
-  src/pull.cpp)
+  src/pull.cpp
+  src/cli.cpp)
 
 # Version: la fuente unica es project(VERSION ...). El commit de git se actualiza en cada build.
 set(OVS_VERSION_HPP "${CMAKE_BINARY_DIR}/generated/version.hpp")

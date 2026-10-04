@@ -5,6 +5,9 @@
 #include <map>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <stdexcept>
+
+#include "output_parser.hpp"
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -102,6 +105,26 @@ WeightsInfo weights_info(const ModelInfo& m) {
     std::lock_guard g(mtx);
     cache[key] = w;
     return w;
+}
+
+std::vector<std::string> model_capabilities(const ModelInfo& m) {
+    if (m.embedding) return {"embedding"};
+    std::vector<std::string> caps = {"completion"};
+    auto t = analyze_template(read_chat_template(m));
+    if (t.tools != ToolFormat::None) caps.push_back("tools");
+    if (t.thinking) caps.push_back("thinking");
+    if (m.vlm) caps.push_back("vision");
+    return caps;
+}
+
+void remove_model(const ModelInfo& m, const fs::path& models_dir) {
+    if (m.source != "models-dir")
+        throw std::runtime_error("'" + m.name + "' is in the Ollama store: remove it with Ollama");
+    fs::remove_all(m.path);
+    std::error_code ec;
+    for (auto dir = m.path.parent_path();
+         dir != models_dir && dir.has_relative_path() && fs::is_empty(dir, ec) && !ec; dir = dir.parent_path())
+        fs::remove(dir, ec);
 }
 
 std::string read_chat_template(const ModelInfo& m) {

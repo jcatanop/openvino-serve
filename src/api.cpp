@@ -94,16 +94,7 @@ json model_details(const ModelInfo& m) {
     return d;
 }
 
-// Capacidades estilo Ollama, deducidas de la plantilla de chat y del tipo de pipeline.
-json capabilities(const ModelInfo& m) {
-    if (m.embedding) return json::array({"embedding"});
-    json caps = json::array({"completion"});
-    auto t = analyze_template(read_chat_template(m));
-    if (t.tools != ToolFormat::None) caps.push_back("tools");
-    if (t.thinking) caps.push_back("thinking");
-    if (m.vlm) caps.push_back("vision");
-    return caps;
-}
+json capabilities(const ModelInfo& m) { return model_capabilities(m); }
 
 // model_info estilo Ollama; incluye "<arquitectura>.context_length" si config.json lo trae.
 json model_info(const ModelInfo& m) {
@@ -688,13 +679,7 @@ void register_routes(httplib::Server& srv, const ModelRegistry& registry, Engine
             return send_error(res, 400, "'" + m->name + "' is in the Ollama store: remove it with Ollama");
         try {
             engine.load_only(m->name, std::chrono::seconds(0));
-            fs::remove_all(m->path);
-            // Carpetas de namespace que quedan vacias (hf.co/<org>/...), sin salir de la carpeta de modelos.
-            std::error_code ec;
-            for (auto dir = m->path.parent_path(); dir != registry.models_dir() && dir.has_relative_path() &&
-                                                   fs::is_empty(dir, ec) && !ec;
-                 dir = dir.parent_path())
-                fs::remove(dir, ec);
+            remove_model(*m, registry.models_dir());
         } catch (const std::exception& e) {
             return send_error(res, 500, e.what());
         }

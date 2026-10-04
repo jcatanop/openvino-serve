@@ -6,7 +6,112 @@ de inferencia. Objetivo: explorar si puede reemplazar a Ollama en máquinas Inte
 Clientes que hablan con Ollama (`ollama` CLI, Open WebUI, Continue, LangChain, etc.) pueden apuntar a este
 servidor sin cambios: escucha por defecto en `127.0.0.1:11434`.
 
-## Estado
+## Inicio rápido
+
+```sh
+# 1. Compilar e instalar (una vez; detalles en «Compilar e instalar»)
+scripts/fetch_openvino_genai.sh && scripts/install.sh     # deja ov-serve en ~/.local/bin
+
+# 2. Descargar un modelo ya convertido a OpenVINO (de Hugging Face)
+ov-serve pull qwen3:8b
+
+# 3. Arrancar el servidor (CPU, 127.0.0.1:11434)
+ov-serve
+
+# 4. Usarlo desde otra terminal, con cualquier cliente de Ollama u OpenAI
+curl localhost:11434/api/chat -d '{"model":"qwen3:8b","stream":false,"messages":[{"role":"user","content":"hola"}]}'
+```
+
+No hace falta tener Ollama instalado: `ov-serve` descarga, lista y borra modelos por sí mismo, y el servidor
+habla la API de Ollama con cualquier cliente.
+
+## Comandos
+
+| Comando | Qué hace | Equivale a |
+|---|---|---|
+| `ov-serve` o `ov-serve serve [opciones]` | Arranca el servidor (API de Ollama en `/api/*` y de OpenAI en `/v1/*`) | `ollama serve` |
+| `ov-serve pull <modelo> [--dry-run]` | Descarga un modelo OpenVINO IR de Hugging Face (ver «Descargar modelos») | `ollama pull` |
+| `ov-serve list` (o `ls`) | Lista los modelos: nombre, id, tamaño, fecha y capacidades | `ollama list` |
+| `ov-serve rm <modelo>...` | Borra modelos de la carpeta de modelos | `ollama rm` |
+| `ov-serve --version` / `--help` | Versión (con el commit) / ayuda | `ollama -v` / `ollama --help` |
+
+```sh
+$ ov-serve list
+NAME                    ID              SIZE      MODIFIED       CAPABILITIES
+qwen2.5-coder:7b        458b9d0f9c59    4.5 GB    4 days ago     completion, tools
+qwen3-embedding:0.6b    489b98f331c5    642.5 MB  3 days ago     embedding
+```
+
+- `pull`, `list` y `rm` trabajan directamente sobre la carpeta de modelos: no necesitan el servidor arrancado.
+  El servidor ve los cambios en la siguiente petición. Si borras con `ov-serve rm` un modelo que el servidor
+  tiene cargado, lo sigue usando hasta descargarlo (por `keep_alive`); `DELETE /api/delete` lo descarga antes.
+- `rm` no borra los modelos del almacén de Ollama (`--ollama`): eso se hace con Ollama.
+- Para chatear y ver los modelos cargados no hay comando propio: se usa la API (abajo), un cliente
+  (Open WebUI, ov-client…) o, si lo tienes, el CLI de Ollama apuntando a ov-serve.
+
+### Opciones
+
+| Opción | Comandos | Por defecto | Variable de entorno |
+|---|---|---|---|
+| `--models-dir <dir>` | todos | `~/.ov-serve/models` | `OVS_MODELS` |
+| `--ollama` | todos | desactivado: incluye los GGUF de `~/.ollama/models` (lentos en OpenVINO) | |
+| `--ollama-dir <dir>` | todos | como `--ollama`, con otro almacén | |
+| `--dry-run` | `pull` | muestra repo, archivos y destino sin descargar | |
+| `--host <ip>` | servidor | `127.0.0.1` | `OVS_HOST` |
+| `--port <n>` | servidor | `11434` | `OVS_PORT` |
+| `--device <dev>` | servidor | `CPU` (`GPU`, `NPU`, `AUTO`; ver «GPU Intel») | `OVS_DEVICE` |
+| `--cache-dir <dir>` | servidor | `~/.cache/ov-serve` (modelos compilados: acelera cargas en GPU) | |
+| `--keep-alive <seg>` | servidor | `300` (`-1` = no descargar nunca) | |
+| `--num-predict <n>` | servidor | `2048` tokens por respuesta si el cliente no indica `num_predict` | |
+| `--threads <n>` | servidor | `8` hilos HTTP | |
+
+Otras variables: `HF_TOKEN` (repos privados o con licencia en `pull`), `OVS_LOG_RAW=1` (el servidor escribe en
+stderr la salida de cada generación tal como la decodifica GenAI, con los tokens especiales: útil para ver por qué
+no se reconoce una llamada a herramienta).
+
+## Usar el servidor
+
+Cualquier cliente de Ollama (Open WebUI, Continue, LangChain, ov-client…) o de OpenAI sirve sin cambios:
+apunta a `http://127.0.0.1:11434` (OpenAI: `http://127.0.0.1:11434/v1`).
+
+```sh
+# Chat (Ollama). Sin "stream":false la respuesta llega por fragmentos (NDJSON)
+curl localhost:11434/api/chat -d '{"model":"qwen3:8b","stream":false,
+  "messages":[{"role":"user","content":"Explica qué es OpenVINO en una frase"}]}'
+
+# Completar texto, con opciones
+curl localhost:11434/api/generate -d '{"model":"qwen3:8b","prompt":"def fib(n):","stream":false,
+  "options":{"temperature":0,"num_predict":100}}'
+
+# Embeddings
+curl localhost:11434/api/embed -d '{"model":"qwen3-embedding:0.6b","input":["hola","adiós"]}'
+
+# Modelos disponibles / cargados / detalles
+curl localhost:11434/api/tags
+curl localhost:11434/api/ps
+curl localhost:11434/api/show -d '{"model":"qwen3:8b"}'
+
+# OpenAI
+curl localhost:11434/v1/chat/completions -d '{"model":"qwen3:8b","messages":[{"role":"user","content":"hola"}]}'
+```
+
+Opciones de Ollama soportadas en `options`: `num_predict`, `temperature`, `top_p`, `top_k`, `min_p`,
+`repeat_penalty`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`. Sin `seed` se usa una semilla
+aleatoria en cada petición, como Ollama (GenAI usaría siempre la misma). `keep_alive` admite segundos o
+duraciones (`"10m"`, `"1h30m"`, `-1`).
+
+### Con el CLI de Ollama (opcional)
+
+Si tienes Ollama instalado, su CLI funciona contra ov-serve con `OLLAMA_HOST`:
+
+```sh
+export OLLAMA_HOST=127.0.0.1:11434
+ollama run qwen3:8b "hola"     # chat interactivo
+ollama ps                      # modelos cargados
+ollama list                    # también pull, rm y show, como ov-serve list / pull / rm
+```
+
+### Endpoints
 
 | Endpoint | Estado |
 |---|---|
@@ -21,121 +126,6 @@ servidor sin cambios: escucha por defecto en `127.0.0.1:11434`.
 | `DELETE /api/delete` (= `ollama rm`) | ✅ borra la carpeta del modelo (no los del almacén de Ollama) |
 | `/api/create`, `/api/copy`, `/api/push` | ❌ 501 |
 | `POST /api/embed`, `/api/embeddings` (antigua), `/v1/embeddings` | ✅ (`TextEmbeddingPipeline`, `truncate`, `dimensions`) |
-
-`ollama run <modelo>` funciona contra este servidor.
-
-## Modelos
-
-Se descubren automáticamente al arrancar y en cada petición, en la carpeta de modelos del usuario:
-**`~/.ov-serve/models`** por defecto (como `~/.ollama/models`), o la de `OVS_MODELS` / `--models-dir`. No depende
-del directorio desde el que se ejecute ov-serve, y cada usuario tiene la suya. Los scripts de descarga y conversión
-guardan en la misma carpeta. Si los modelos están en otro disco, basta un enlace simbólico:
-`ln -s /ruta/a/models ~/.ov-serve/models`.
-
-1. **OpenVINO IR** — `<modelos>/<nombre>/openvino_model.xml` (+ tokenizer/detokenizer IR). Es el formato
-   nativo y el más rápido. Se descargan ya convertidos con `ov-serve pull` (ver abajo) o se convierten con
-   `scripts/convert.sh` (optimum-intel) los que no estén publicados.
-2. **GGUF** — `<modelos>/<nombre>.gguf`.
-3. **Almacén de Ollama** (solo con `--ollama`) — lee `~/.ollama/models/manifests` y carga directamente los blobs GGUF
-   (ej. `qwen2.5-coder:7b`). Soporte experimental de GenAI: solo algunas arquitecturas
-   (llama, qwen2, qwen3…) y cuantizaciones (Q4_0, Q4_1, Q4_K, Q8_0, F16).
-
-Si el nombre existe en la carpeta de modelos y en Ollama, gana la carpeta de modelos. Se admite un nivel de namespace
-(y `hf.co/<org>/<repo>`, lo que deja `ov-serve pull hf.co/...`):
-`<modelos>/batiai/gemma4-e4b:q4/` se expone como `batiai/gemma4-e4b:q4`. Los GGUF vía OpenVINO rinden bastante
-peor que los IR, por eso Ollama está desactivado por defecto.
-
-### Descargar modelos (`ov-serve pull`, `ollama pull`)
-
-La organización [OpenVINO en Hugging Face](https://huggingface.co/OpenVINO) publica unos 190 LLM ya convertidos
-(Qwen3, Qwen3.5, Qwen3-Coder, Qwen3-VL, DeepSeek-R1-Distill, Phi-4, Gemma, Mistral…) en int4, int8 y fp16.
-`pull` traduce un nombre de Ollama a uno de esos repos y lo descarga, sin necesidad de Ollama ni de Python:
-
-```sh
-ov-serve pull qwen3:8b                  # -> OpenVINO/Qwen3-8B-int4-ov   (int4 por defecto)
-ov-serve pull qwen3:8b-int8             # otra cuantización (int4, int8, fp16, nf4; q4_K_M -> int4, q8_0 -> int8)
-ov-serve pull qwen2.5-coder:7b          # -> Qwen2.5-Coder-7B-Instruct-int4-ov (la instruct, como en Ollama)
-ov-serve pull deepseek-r1:7b            # -> DeepSeek-R1-Distill-Qwen-7B-int4-ov
-ov-serve pull hf.co/OpenVINO/Phi-4-mini-instruct-int4-ov   # un repo concreto, de cualquier organización
-ov-serve pull qwen3:8b --dry-run        # solo muestra el repo, los archivos y el destino
-
-OLLAMA_HOST=127.0.0.1:11434 ollama pull qwen3:8b   # lo mismo vía /api/pull, con las barras de Ollama
-OLLAMA_HOST=127.0.0.1:11434 ollama rm qwen3:8b     # /api/delete
-```
-
-- Elección del repo: la familia tiene que coincidir (`phi4-mini` = `Phi-4-mini`), el tamaño y las variantes del
-  tag tienen que estar (`1.5b-base`, `30b`), la cuantización tiene que ser la pedida y gana el que menos añade
-  (`qwen3:8b` es `Qwen3-8B`, no `Qwen3-VL-8B-Instruct`). Si la familia tiene varios tamaños y no se indica, error
-  con la lista. Si no hay IR publicado, error con los repos de esa familia (o la sugerencia de `scripts/convert.sh`).
-- La lista de repos se guarda un día en `~/.cache/ov-serve/openvino-repos.json`. Si el listado de Hugging Face
-  falla, se usa la guardada y, sin ninguna, se prueban los nombres probables (`qwen3-8b-int4-ov`…).
-- Descarga en `<modelos>/.partial/<nombre>` fijando el commit del repo, reanudable (si se corta, el siguiente
-  `pull` continua), con SHA-256 de cada archivo grande (y SHA-1 de git de los pequeños), y se mueve a
-  `<modelos>/<nombre>` al terminar: el servidor nunca ve un modelo a medias. Repetir el `pull` actualiza el modelo
-  si el repo cambió (solo baja lo que cambió) o termina enseguida si está al día.
-- No sobrescribe una carpeta que no haya creado `pull` (p. ej. un modelo convertido a mano): da error 409.
-- Repos privados o con licencia que aceptar: `export HF_TOKEN=...` (el token solo se envía a huggingface.co).
-- `scripts/pull_hf.sh <repo> <nombre>` sigue disponible y hace lo mismo con curl.
-
-## Compilar
-
-Requisitos: CMake ≥ 3.20, compilador C++20, OpenSSL (`libssl-dev`, para `pull`) y conexión a internet (FetchContent
-baja cpp-httplib y nlohmann/json).
-
-```sh
-scripts/fetch_openvino_genai.sh     # descarga OpenVINO GenAI 2026.4 en third_party/ (~140 MB)
-cmake -S . -B build
-cmake --build build -j
-./build/ov-serve --help
-./build/ov-serve --version     # ov-serve 0.4.0 (commit abc1234)
-```
-
-### Instalar
-
-`scripts/install.sh` compila en Release e instala el binario con el runtime de OpenVINO que usa (≈150 MB, sin los
-frontends de ONNX/TF/PyTorch), para ejecutar `ov-serve` desde cualquier carpeta sin depender del repo:
-
-```sh
-scripts/install.sh                       # ~/.local/bin/ov-serve + ~/.local/lib/ov-serve/  (solo tu usuario)
-scripts/install.sh --prefix /usr/local    # todos los usuarios (sudo solo para copiar)
-scripts/install.sh --pull                # git pull --ff-only y reinstalar: la última versión de la rama
-scripts/install.sh --npu                 # incluir el plugin NPU (~160 MB más)
-scripts/install.sh --uninstall [--prefix /usr/local]
-```
-
-Reinstalar es actualizar: se borra la versión anterior (binario y librerías) y se muestra la versión de antes y la
-de ahora. Un `ov-serve` en marcha sigue con la versión vieja hasta reiniciarlo. Los modelos no se tocan.
-El binario instalado busca sus librerías en `<prefijo>/lib/ov-serve` (RPATH `$ORIGIN/../lib/ov-serve`).
-
-### Versionado
-
-- La versión vive solo en `project(openvino_serve VERSION x.y.z)` de `CMakeLists.txt`; cada build genera
-  `build/generated/version.hpp` con esa versión y el commit de git (sufijo `-dirty` si hay cambios sin commit).
-- La muestran el banner de arranque, `--version` y `GET /api/version`.
-- Cada versión tiene su tag de git (`v0.1.0`) y su entrada en `CHANGELOG.md`.
-
-El binario de `build/` lleva RPATH al paquete de `third_party/`, no hace falta `setupvars.sh`.
-
-## Uso
-
-```sh
-ov-serve                                 # CPU, puerto 11434, modelos en ~/.ov-serve/models
-ov-serve --device GPU                    # iGPU Intel (ver abajo)
-ov-serve --port 11435 --ollama           # incluir también los GGUF de Ollama
-ov-serve pull qwen3:8b                   # descargar un modelo (ver «Descargar modelos»)
-
-ollama list
-ollama run qwen2.5-1.5b-int4 "hola"
-curl localhost:11434/api/chat -d '{"model":"qwen2.5-1.5b-int4","messages":[{"role":"user","content":"hola"}]}'
-curl localhost:11434/v1/chat/completions -d '{"model":"qwen2.5-1.5b-int4","messages":[{"role":"user","content":"hola"}]}'
-```
-
-Opciones de Ollama soportadas en `options`: `num_predict`, `temperature`, `top_p`, `top_k`, `min_p`,
-`repeat_penalty`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`.
-Sin `seed` se usa una semilla aleatoria en cada petición, como Ollama (GenAI usaría siempre la misma).
-
-Depuración: con `OVS_LOG_RAW=1` el servidor escribe en stderr la salida de cada generación tal como la
-decodifica GenAI, con los tokens especiales que se conservan (útil para ver por qué no se reconoce una llamada).
 
 ### Herramientas, salida estructurada y razonamiento
 
@@ -185,14 +175,110 @@ El servidor no la añade (igual que Ollama). Medido por ov-client: sin ella, rel
 relacionadas hasta 0.36; con ella, 0.44–0.63 frente a ≤0.27 (umbral razonable: ~0.40).
 
 ```sh
-scripts/pull_hf.sh OpenVINO/Qwen3-Embedding-0.6B-int8-ov qwen3-embedding:0.6b
+ov-serve pull qwen3-embedding:0.6b-int8   # -> OpenVINO/Qwen3-Embedding-0.6B-int8-ov
 curl localhost:11434/api/embed -d '{"model":"qwen3-embedding:0.6b","input":["hola","adiós"]}'
 ```
+
+## Modelos
+
+### Dónde se guardan y qué formatos se leen
+
+Se descubren automáticamente al arrancar y en cada petición, en la carpeta de modelos del usuario:
+**`~/.ov-serve/models`** por defecto (como `~/.ollama/models`), o la de `OVS_MODELS` / `--models-dir`. No depende
+del directorio desde el que se ejecute ov-serve, y cada usuario tiene la suya. Los scripts de descarga y conversión
+guardan en la misma carpeta. Si los modelos están en otro disco, basta un enlace simbólico:
+`ln -s /ruta/a/models ~/.ov-serve/models`.
+
+1. **OpenVINO IR** — `<modelos>/<nombre>/openvino_model.xml` (+ tokenizer/detokenizer IR). Es el formato
+   nativo y el más rápido. Se descargan ya convertidos con `ov-serve pull` (ver abajo) o se convierten con
+   `scripts/convert.sh` (optimum-intel) los que no estén publicados.
+2. **GGUF** — `<modelos>/<nombre>.gguf`.
+3. **Almacén de Ollama** (solo con `--ollama`) — lee `~/.ollama/models/manifests` y carga directamente los blobs GGUF
+   (ej. `qwen2.5-coder:7b`). Soporte experimental de GenAI: solo algunas arquitecturas
+   (llama, qwen2, qwen3…) y cuantizaciones (Q4_0, Q4_1, Q4_K, Q8_0, F16).
+
+Si el nombre existe en la carpeta de modelos y en Ollama, gana la carpeta de modelos. Se admite un nivel de namespace
+(y `hf.co/<org>/<repo>`, lo que deja `ov-serve pull hf.co/...`):
+`<modelos>/batiai/gemma4-e4b:q4/` se expone como `batiai/gemma4-e4b:q4`. Los GGUF vía OpenVINO rinden bastante
+peor que los IR, por eso Ollama está desactivado por defecto.
+
+### Descargar modelos (`ov-serve pull`)
+
+La organización [OpenVINO en Hugging Face](https://huggingface.co/OpenVINO) publica unos 190 LLM ya convertidos
+(Qwen3, Qwen3.5, Qwen3-Coder, Qwen3-VL, DeepSeek-R1-Distill, Phi-4, Gemma, Mistral…) en int4, int8 y fp16.
+`pull` traduce un nombre de Ollama a uno de esos repos y lo descarga, sin necesidad de Ollama ni de Python:
+
+```sh
+ov-serve pull qwen3:8b                  # -> OpenVINO/Qwen3-8B-int4-ov   (int4 por defecto)
+ov-serve pull qwen3:8b-int8             # otra cuantización (int4, int8, fp16, nf4; q4_K_M -> int4, q8_0 -> int8)
+ov-serve pull qwen2.5-coder:7b          # -> Qwen2.5-Coder-7B-Instruct-int4-ov (la instruct, como en Ollama)
+ov-serve pull deepseek-r1:7b            # -> DeepSeek-R1-Distill-Qwen-7B-int4-ov
+ov-serve pull hf.co/OpenVINO/Phi-4-mini-instruct-int4-ov   # un repo concreto, de cualquier organización
+ov-serve pull qwen3:8b --dry-run        # solo muestra el repo, los archivos y el destino
+
+ov-serve rm qwen3:8b                    # borrarlo
+```
+
+- Elección del repo: la familia tiene que coincidir (`phi4-mini` = `Phi-4-mini`), el tamaño y las variantes del
+  tag tienen que estar (`1.5b-base`, `30b`), la cuantización tiene que ser la pedida y gana el que menos añade
+  (`qwen3:8b` es `Qwen3-8B`, no `Qwen3-VL-8B-Instruct`). Si la familia tiene varios tamaños y no se indica, error
+  con la lista. Si no hay IR publicado, error con los repos de esa familia (o la sugerencia de `scripts/convert.sh`).
+- La lista de repos se guarda un día en `~/.cache/ov-serve/openvino-repos.json`. Si el listado de Hugging Face
+  falla, se usa la guardada y, sin ninguna, se prueban los nombres probables (`qwen3-8b-int4-ov`…).
+- Descarga en `<modelos>/.partial/<nombre>` fijando el commit del repo, reanudable (si se corta, el siguiente
+  `pull` continua), con SHA-256 de cada archivo grande (y SHA-1 de git de los pequeños), y se mueve a
+  `<modelos>/<nombre>` al terminar: el servidor nunca ve un modelo a medias. Repetir el `pull` actualiza el modelo
+  si el repo cambió (solo baja lo que cambió) o termina enseguida si está al día.
+- No sobrescribe una carpeta que no haya creado `pull` (p. ej. un modelo convertido a mano): da error 409.
+- Repos privados o con licencia que aceptar: `export HF_TOKEN=...` (el token solo se envía a huggingface.co).
+- `scripts/pull_hf.sh <repo> <nombre>` sigue disponible y hace lo mismo con curl.
+
+## Compilar e instalar
+
+### Compilar
+
+Requisitos: CMake ≥ 3.20, compilador C++20, OpenSSL (`libssl-dev`, para `pull`) y conexión a internet (FetchContent
+baja cpp-httplib y nlohmann/json).
+
+```sh
+scripts/fetch_openvino_genai.sh     # descarga OpenVINO GenAI 2026.4 en third_party/ (~140 MB)
+cmake -S . -B build
+cmake --build build -j
+./build/ov-serve --help
+./build/ov-serve --version     # ov-serve 0.6.0 (commit abc1234)
+```
+
+### Instalar
+
+`scripts/install.sh` compila en Release e instala el binario con el runtime de OpenVINO que usa (≈150 MB, sin los
+frontends de ONNX/TF/PyTorch), para ejecutar `ov-serve` desde cualquier carpeta sin depender del repo:
+
+```sh
+scripts/install.sh                       # ~/.local/bin/ov-serve + ~/.local/lib/ov-serve/  (solo tu usuario)
+scripts/install.sh --prefix /usr/local    # todos los usuarios (sudo solo para copiar)
+scripts/install.sh --pull                # git pull --ff-only y reinstalar: la última versión de la rama
+scripts/install.sh --npu                 # incluir el plugin NPU (~160 MB más)
+scripts/install.sh --uninstall [--prefix /usr/local]
+```
+
+Reinstalar es actualizar: se borra la versión anterior (binario y librerías) y se muestra la versión de antes y la
+de ahora. Un `ov-serve` en marcha sigue con la versión vieja hasta reiniciarlo. Los modelos no se tocan.
+El binario instalado busca sus librerías en `<prefijo>/lib/ov-serve` (RPATH `$ORIGIN/../lib/ov-serve`).
+
+### Versionado
+
+- La versión vive solo en `project(openvino_serve VERSION x.y.z)` de `CMakeLists.txt`; cada build genera
+  `build/generated/version.hpp` con esa versión y el commit de git (sufijo `-dirty` si hay cambios sin commit).
+- La muestran el banner de arranque, `--version` y `GET /api/version`.
+- Cada versión tiene su tag de git (`v0.1.0`) y su entrada en `CHANGELOG.md`.
+
+El binario de `build/` lleva RPATH al paquete de `third_party/`, no hace falta `setupvars.sh`.
 
 ## Arquitectura
 
 ```
-src/main.cpp            CLI, arranque del servidor HTTP (cpp-httplib, thread pool)
+src/main.cpp            opciones y subcomandos, arranque del servidor HTTP (cpp-httplib, thread pool)
+src/cli.cpp             ov-serve list / rm
 src/api.cpp             rutas /api/* (Ollama, NDJSON) y /v1/* (OpenAI, SSE)
 src/engine.cpp          LLMPipeline/VLMPipeline (1 a la vez) + TextEmbeddingPipeline: carga perezosa, keep_alive,
                         mapeo de opciones -> GenerationConfig, streaming por callback, métricas

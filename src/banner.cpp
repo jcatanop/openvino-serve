@@ -74,9 +74,8 @@ void print_banner(const BannerInfo& in) {
     o << "    * Point any Ollama client here: OLLAMA_HOST=" << in.host << ":" << in.port
       << " ollama run <model>\n"
       << "      OpenAI clients: base URL http://" << in.host << ":" << in.port << "/v1\n";
-    o << "    * Name IR folders like your Ollama models (" << in.models_dir << "/qwen2.5-coder:7b) so a client\n"
-         "      can compare both servers by switching only the port. Download one with (from the repo):\n"
-         "        scripts/pull_hf.sh OpenVINO/Qwen2.5-Coder-7B-Instruct-int4-ov qwen2.5-coder:7b\n";
+    o << "    * Download models with Ollama names (OpenVINO IR from Hugging Face), list and remove them:\n"
+         "        ov-serve pull qwen2.5-coder:7b     ov-serve list     ov-serve rm <model>\n";
     if (has(in.available_devices, "GPU") && in.device == "CPU")
         o << "    * An Intel GPU is available: --device GPU processes long prompts much faster (RAG, big\n"
              "      code contexts); the CPU is usually faster at generating tokens on integrated GPUs.\n";

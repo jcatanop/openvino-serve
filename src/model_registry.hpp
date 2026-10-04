@@ -60,4 +60,13 @@ struct WeightsInfo {
 };
 WeightsInfo weights_info(const ModelInfo& m);
 
+// Capacidades estilo Ollama, deducidas de la plantilla de chat y del tipo de modelo:
+// "completion", "tools", "thinking", "vision", o solo "embedding".
+std::vector<std::string> model_capabilities(const ModelInfo& m);
+
+// Borra del disco un modelo de la carpeta de modelos (su carpeta o su .gguf) y las carpetas de namespace que se
+// queden vacias (hf.co/<org>/). Lanza std::runtime_error si el modelo no esta en la carpeta de modelos
+// (p. ej. es del almacen de Ollama).
+void remove_model(const ModelInfo& m, const std::filesystem::path& models_dir);
+
 }  // namespace ovs
