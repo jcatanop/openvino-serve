@@ -33,6 +33,8 @@ public:
     std::vector<ModelInfo> list() const;
     std::optional<ModelInfo> find(const std::string& name) const;
 
+    const std::filesystem::path& models_dir() const { return models_dir_; }
+
     // Normaliza "modelo" -> "modelo:latest".
     static std::string normalize(const std::string& name);
 

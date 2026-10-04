@@ -10,6 +10,7 @@
 #include "banner.hpp"
 #include "engine.hpp"
 #include "model_registry.hpp"
+#include "pull.hpp"
 #include "util.hpp"
 
 namespace {
@@ -17,7 +18,10 @@ namespace {
 httplib::Server* g_server = nullptr;
 
 void usage(const char* argv0) {
-    std::cout << "Uso: " << argv0 << " [opciones]\n"
+    std::cout << "Uso: " << argv0 << " [opciones]                 servidor (API de Ollama y OpenAI)\n"
+              << "     " << argv0 << " pull <modelo> [--dry-run]  descargar un modelo OpenVINO IR de Hugging Face\n"
+              << "        <modelo>: nombre de Ollama (qwen3:8b, qwen2.5-coder:7b, qwen3:8b-int8) o hf.co/<org>/<repo>\n"
+              << "        --dry-run: solo muestra que repo y archivos se descargarian\n\n"
               << "  --host <ip>            (default 127.0.0.1, env OVS_HOST)\n"
               << "  --port <n>             (default 11434, env OVS_PORT)\n"
               << "  --models-dir <dir>     modelos OpenVINO IR / .gguf (default ~/.ov-serve/models, env OVS_MODELS)\n"
@@ -39,6 +43,8 @@ std::string env_or(const char* name, std::string def) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // Escribir en una conexion que el otro lado ya cerro no debe matar el proceso (descargas de pull, clientes).
+    std::signal(SIGPIPE, SIG_IGN);
     std::string host = env_or("OVS_HOST", "127.0.0.1");
     int port = 11434;
     // Fijo en el home (como ~/.ollama/models) y no relativo al directorio actual: el binario instalado
@@ -50,6 +56,28 @@ int main(int argc, char** argv) {
     ovs::EngineConfig cfg;
     cfg.device = env_or("OVS_DEVICE", "CPU");
     cfg.cache_dir = "~/.cache/ov-serve";
+
+    // Subcomando: ov-serve pull <modelo> [--dry-run] [--models-dir <dir>]
+    if (argc >= 2 && std::string(argv[1]) == "pull") {
+        std::string model;
+        bool dry_run = false;
+        for (int i = 2; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--dry-run") dry_run = true;
+            else if (a == "--models-dir" && i + 1 < argc) models_dir = argv[++i];
+            else if (a == "-h" || a == "--help") return usage(argv[0]), 0;
+            else if (!a.empty() && a[0] != '-' && model.empty()) model = a;
+            else {
+                std::cerr << "Uso: " << argv[0] << " pull <modelo> [--dry-run] [--models-dir <dir>]\n";
+                return 2;
+            }
+        }
+        if (model.empty()) {
+            std::cerr << "Uso: " << argv[0] << " pull <modelo> [--dry-run] [--models-dir <dir>]\n";
+            return 2;
+        }
+        return ovs::pull_command(model, ovs::expand_home(models_dir), dry_run);
+    }
 
     // std::stoi/stoul lanzan con valores no numericos ("--port abc"): mensaje y salida 2 en vez de abortar.
     try {

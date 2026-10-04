@@ -16,7 +16,11 @@ list(APPEND CMAKE_PREFIX_PATH "${OV_GENAI_ROOT}/runtime/cmake")
 find_package(OpenVINOGenAI REQUIRED)
 
 include(FetchContent)
+# OpenSSL: cliente HTTPS propio de `ov-serve pull` / /api/pull (Hugging Face) y hashes de las descargas.
+# cpp-httplib solo hace de servidor HTTP: su cliente recodifica la query y rompe las URL firmadas de la CDN.
+find_package(OpenSSL REQUIRED)
 set(HTTPLIB_USE_OPENSSL_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_REQUIRE_OPENSSL OFF CACHE BOOL "" FORCE)
 set(HTTPLIB_USE_ZLIB_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
 set(HTTPLIB_USE_BROTLI_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
 set(HTTPLIB_USE_ZSTD_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
@@ -41,7 +45,8 @@ add_executable(ov-serve
   src/output_parser.cpp
   src/image.cpp
   src/json_grammar.cpp
-  src/banner.cpp)
+  src/banner.cpp
+  src/pull.cpp)
 
 # Version: la fuente unica es project(VERSION ...). El commit de git se actualiza en cada build.
 set(OVS_VERSION_HPP "${CMAKE_BINARY_DIR}/generated/version.hpp")
@@ -57,7 +62,9 @@ target_include_directories(ov-serve SYSTEM PRIVATE "${stb_SOURCE_DIR}")
 target_link_libraries(ov-serve PRIVATE
   openvino::genai
   httplib::httplib
-  nlohmann_json::nlohmann_json)
+  nlohmann_json::nlohmann_json
+  OpenSSL::SSL
+  OpenSSL::Crypto)
 
 target_compile_options(ov-serve PRIVATE -Wall -Wextra)
 # `curl -d` manda Content-Type application/x-www-form-urlencoded y cpp-httplib limita esos cuerpos a 8 KB

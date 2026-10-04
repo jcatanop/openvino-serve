@@ -8,6 +8,7 @@
 #include <random>
 
 #include "image.hpp"
+#include "pull.hpp"
 #include "util.hpp"
 #include "version.hpp"
 
@@ -66,6 +67,14 @@ std::optional<std::chrono::seconds> parse_keep_alive(const json& body) {
         i = k;
     }
     return std::chrono::seconds(static_cast<int64_t>(sign * total));
+}
+
+// "model" (o "name", el campo antiguo de Ollama) del cuerpo; vacio si no viene o no es una cadena.
+std::string body_model_name(const json& body) {
+    for (const char* k : {"model", "name"})
+        if (auto it = body.find(k); it != body.end() && it->is_string() && !it->get<std::string>().empty())
+            return *it;
+    return {};
 }
 
 json model_details(const ModelInfo& m) {
@@ -624,14 +633,79 @@ void register_routes(httplib::Server& srv, const ModelRegistry& registry, Engine
         handle_embed(req, res, engine, EmbedApi::OpenAI);
     });
 
-    for (const char* path : {"/api/pull", "/api/push", "/api/create", "/api/copy"}) {
+    // --- Gestion de modelos ---
+    srv.Post("/api/pull", [&registry](const httplib::Request& req, httplib::Response& res) {
+        json body = json::parse(req.body, nullptr, false);
+        if (!body.is_object()) return send_error(res, 400, "invalid JSON body");
+        const std::string name = body_model_name(body);
+        bool stream = true;
+        if (auto it = body.find("stream"); it != body.end() && it->is_boolean()) stream = it->get<bool>();
+        // Resolver antes de responder: un nombre que no existe es un 404/400, no un error a mitad del stream.
+        PullPlan plan;
+        try {
+            plan = resolve_pull(name);
+        } catch (const PullError& e) {
+            return send_error(res, e.status, e.what());
+        }
+        std::cerr << "[pull] " << plan.name << " <- hf.co/" << plan.repo << " (" << human_size(plan.total_size())
+                  << ")\n";
+        if (!stream) {
+            try {
+                run_pull(plan, registry.models_dir(), [](const json&) { return true; });
+                return send_json(res, json{{"status", "success"}});
+            } catch (const PullError& e) {
+                return send_error(res, e.status, e.what());
+            } catch (const std::exception& e) {
+                return send_error(res, 500, e.what());
+            }
+        }
+        res.set_chunked_content_provider(
+            "application/x-ndjson", [plan, &registry](size_t, httplib::DataSink& sink) {
+                try {
+                    // Si el cliente se va, se cancela; lo bajado queda en .partial y el siguiente pull continua.
+                    run_pull(plan, registry.models_dir(), [&](const json& j) {
+                        std::string line = j.dump() + "\n";
+                        return sink.is_writable() && sink.write(line.data(), line.size());
+                    });
+                } catch (const std::exception& e) {
+                    std::cerr << "[pull] " << plan.name << ": " << e.what() << "\n";
+                    std::string line = json{{"error", e.what()}}.dump() + "\n";
+                    if (sink.is_writable()) sink.write(line.data(), line.size());
+                }
+                sink.done();
+                return true;
+            });
+    });
+    // Como `ollama rm`: borra la carpeta (o el .gguf) del modelo; si esta cargado, lo descarga antes.
+    srv.Delete("/api/delete", [&registry, &engine](const httplib::Request& req, httplib::Response& res) {
+        json body = json::parse(req.body, nullptr, false);
+        if (!body.is_object()) return send_error(res, 400, "invalid JSON body");
+        const std::string name = body_model_name(body);
+        if (name.empty()) return send_error(res, 400, "model is required");
+        auto m = registry.find(name);
+        if (!m) return send_error(res, 404, "model '" + name + "' not found");
+        if (m->source != "models-dir")
+            return send_error(res, 400, "'" + m->name + "' is in the Ollama store: remove it with Ollama");
+        try {
+            engine.load_only(m->name, std::chrono::seconds(0));
+            fs::remove_all(m->path);
+            // Carpetas de namespace que quedan vacias (hf.co/<org>/...), sin salir de la carpeta de modelos.
+            std::error_code ec;
+            for (auto dir = m->path.parent_path(); dir != registry.models_dir() && dir.has_relative_path() &&
+                                                   fs::is_empty(dir, ec) && !ec;
+                 dir = dir.parent_path())
+                fs::remove(dir, ec);
+        } catch (const std::exception& e) {
+            return send_error(res, 500, e.what());
+        }
+        std::cerr << "[api] borrado " << m->name << " (" << m->path.string() << ")\n";
+        res.status = 200;
+    });
+    for (const char* path : {"/api/push", "/api/create", "/api/copy"}) {
         srv.Post(path, [path](const httplib::Request&, httplib::Response& res) {
             send_error(res, 501, std::string(path) + " is not implemented yet in ov-serve");
         });
     }
-    srv.Delete("/api/delete", [](const httplib::Request&, httplib::Response& res) {
-        send_error(res, 501, "/api/delete is not implemented yet in ov-serve");
-    });
 
     // --- Compatibilidad OpenAI ---
     srv.Get("/v1/models", [&registry](const httplib::Request&, httplib::Response& res) {

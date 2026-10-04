@@ -17,7 +17,9 @@ servidor sin cambios: escucha por defecto en `127.0.0.1:11434`.
 | `POST /api/generate` (stream NDJSON / no stream, `system`, `raw`, `options`, `keep_alive`, `format`, `think`, `images`) | ✅ |
 | `POST /api/chat` (stream NDJSON / no stream, `tools`, `format`, `think`, `images`) | ✅ |
 | `GET /v1/models`, `POST /v1/chat/completions` (SSE, `tools`, `response_format`, `image_url` en data URL) | ✅ |
-| `/api/pull`, `/api/create`, `/api/delete`, `/api/copy`, `/api/push` | ❌ 501 |
+| `POST /api/pull` (= `ollama pull`, stream NDJSON con progreso) | ✅ IR ya convertidos de Hugging Face (ver «Descargar modelos») |
+| `DELETE /api/delete` (= `ollama rm`) | ✅ borra la carpeta del modelo (no los del almacén de Ollama) |
+| `/api/create`, `/api/copy`, `/api/push` | ❌ 501 |
 | `POST /api/embed`, `/api/embeddings` (antigua), `/v1/embeddings` | ✅ (`TextEmbeddingPipeline`, `truncate`, `dimensions`) |
 
 `ollama run <modelo>` funciona contra este servidor.
@@ -31,24 +33,54 @@ guardan en la misma carpeta. Si los modelos están en otro disco, basta un enlac
 `ln -s /ruta/a/models ~/.ov-serve/models`.
 
 1. **OpenVINO IR** — `<modelos>/<nombre>/openvino_model.xml` (+ tokenizer/detokenizer IR). Es el formato
-   nativo y el más rápido. Se pueden bajar ya convertidos de la organización
-   [OpenVINO en Hugging Face](https://huggingface.co/OpenVINO):
-   ```sh
-   scripts/pull_hf.sh OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov qwen2.5-1.5b-int4
-   ```
-   o convertir cualquier modelo HF con `optimum-cli export openvino --weight-format int4 ...`.
+   nativo y el más rápido. Se descargan ya convertidos con `ov-serve pull` (ver abajo) o se convierten con
+   `scripts/convert.sh` (optimum-intel) los que no estén publicados.
 2. **GGUF** — `<modelos>/<nombre>.gguf`.
 3. **Almacén de Ollama** (solo con `--ollama`) — lee `~/.ollama/models/manifests` y carga directamente los blobs GGUF
    (ej. `qwen2.5-coder:7b`). Soporte experimental de GenAI: solo algunas arquitecturas
    (llama, qwen2, qwen3…) y cuantizaciones (Q4_0, Q4_1, Q4_K, Q8_0, F16).
 
-Si el nombre existe en la carpeta de modelos y en Ollama, gana la carpeta de modelos. Se admite un nivel de namespace:
+Si el nombre existe en la carpeta de modelos y en Ollama, gana la carpeta de modelos. Se admite un nivel de namespace
+(y `hf.co/<org>/<repo>`, lo que deja `ov-serve pull hf.co/...`):
 `<modelos>/batiai/gemma4-e4b:q4/` se expone como `batiai/gemma4-e4b:q4`. Los GGUF vía OpenVINO rinden bastante
 peor que los IR, por eso Ollama está desactivado por defecto.
 
+### Descargar modelos (`ov-serve pull`, `ollama pull`)
+
+La organización [OpenVINO en Hugging Face](https://huggingface.co/OpenVINO) publica unos 190 LLM ya convertidos
+(Qwen3, Qwen3.5, Qwen3-Coder, Qwen3-VL, DeepSeek-R1-Distill, Phi-4, Gemma, Mistral…) en int4, int8 y fp16.
+`pull` traduce un nombre de Ollama a uno de esos repos y lo descarga, sin necesidad de Ollama ni de Python:
+
+```sh
+ov-serve pull qwen3:8b                  # -> OpenVINO/Qwen3-8B-int4-ov   (int4 por defecto)
+ov-serve pull qwen3:8b-int8             # otra cuantización (int4, int8, fp16, nf4; q4_K_M -> int4, q8_0 -> int8)
+ov-serve pull qwen2.5-coder:7b          # -> Qwen2.5-Coder-7B-Instruct-int4-ov (la instruct, como en Ollama)
+ov-serve pull deepseek-r1:7b            # -> DeepSeek-R1-Distill-Qwen-7B-int4-ov
+ov-serve pull hf.co/OpenVINO/Phi-4-mini-instruct-int4-ov   # un repo concreto, de cualquier organización
+ov-serve pull qwen3:8b --dry-run        # solo muestra el repo, los archivos y el destino
+
+OLLAMA_HOST=127.0.0.1:11434 ollama pull qwen3:8b   # lo mismo vía /api/pull, con las barras de Ollama
+OLLAMA_HOST=127.0.0.1:11434 ollama rm qwen3:8b     # /api/delete
+```
+
+- Elección del repo: la familia tiene que coincidir (`phi4-mini` = `Phi-4-mini`), el tamaño y las variantes del
+  tag tienen que estar (`1.5b-base`, `30b`), la cuantización tiene que ser la pedida y gana el que menos añade
+  (`qwen3:8b` es `Qwen3-8B`, no `Qwen3-VL-8B-Instruct`). Si la familia tiene varios tamaños y no se indica, error
+  con la lista. Si no hay IR publicado, error con los repos de esa familia (o la sugerencia de `scripts/convert.sh`).
+- La lista de repos se guarda un día en `~/.cache/ov-serve/openvino-repos.json`. Si el listado de Hugging Face
+  falla, se usa la guardada y, sin ninguna, se prueban los nombres probables (`qwen3-8b-int4-ov`…).
+- Descarga en `<modelos>/.partial/<nombre>` fijando el commit del repo, reanudable (si se corta, el siguiente
+  `pull` continua), con SHA-256 de cada archivo grande (y SHA-1 de git de los pequeños), y se mueve a
+  `<modelos>/<nombre>` al terminar: el servidor nunca ve un modelo a medias. Repetir el `pull` actualiza el modelo
+  si el repo cambió (solo baja lo que cambió) o termina enseguida si está al día.
+- No sobrescribe una carpeta que no haya creado `pull` (p. ej. un modelo convertido a mano): da error 409.
+- Repos privados o con licencia que aceptar: `export HF_TOKEN=...` (el token solo se envía a huggingface.co).
+- `scripts/pull_hf.sh <repo> <nombre>` sigue disponible y hace lo mismo con curl.
+
 ## Compilar
 
-Requisitos: CMake ≥ 3.20, compilador C++20, conexión a internet (FetchContent baja cpp-httplib y nlohmann/json).
+Requisitos: CMake ≥ 3.20, compilador C++20, OpenSSL (`libssl-dev`, para `pull`) y conexión a internet (FetchContent
+baja cpp-httplib y nlohmann/json).
 
 ```sh
 scripts/fetch_openvino_genai.sh     # descarga OpenVINO GenAI 2026.4 en third_party/ (~140 MB)
@@ -90,6 +122,7 @@ El binario de `build/` lleva RPATH al paquete de `third_party/`, no hace falta `
 ov-serve                                 # CPU, puerto 11434, modelos en ~/.ov-serve/models
 ov-serve --device GPU                    # iGPU Intel (ver abajo)
 ov-serve --port 11435 --ollama           # incluir también los GGUF de Ollama
+ov-serve pull qwen3:8b                   # descargar un modelo (ver «Descargar modelos»)
 
 ollama list
 ollama run qwen2.5-1.5b-int4 "hola"
@@ -167,6 +200,7 @@ src/model_registry.cpp  descubrimiento de modelos (IR, GGUF, almacén de Ollama)
 src/output_parser.cpp   separa en streaming contenido, razonamiento y llamadas a herramientas
 src/json_grammar.cpp    esquema JSON -> gramática EBNF para format
 src/image.cpp           base64 -> imagen RGB (stb_image) -> ov::Tensor para VLMPipeline
+src/pull.cpp            pull: nombre -> repo de Hugging Face, cliente HTTPS (OpenSSL), descarga verificada
 ```
 
 - Las peticiones se **serializan** (un `LLMPipeline` no es thread-safe). Para concurrencia real el siguiente
@@ -230,7 +264,7 @@ Conclusiones:
 ## Equivalencias de los modelos de Ollama
 
 Los modelos IR se guardan en `~/.ov-serve/models` con **el mismo nombre que en Ollama**, así un cliente puede comparar ambos
-servidores cambiando solo el puerto. Descarga: `scripts/pull_hf.sh <repo> <nombre>`.
+servidores cambiando solo el puerto. Descarga: `ov-serve pull <nombre>` o `scripts/pull_hf.sh <repo> <nombre>`.
 
 | Ollama | Equivalente OpenVINO IR | Estado |
 |---|---|---|

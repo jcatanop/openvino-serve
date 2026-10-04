@@ -175,11 +175,17 @@ void ModelRegistry::scan_models_dir(std::vector<ModelInfo>& out) const {
         return false;
     };
 
-    for (auto& e : fs::directory_iterator(models_dir_, ec)) {
-        const std::string fname = e.path().filename().string();
-        if (fname.starts_with(".") || try_add(e, "") || !e.is_directory()) continue;
-        for (auto& sub : fs::directory_iterator(e.path(), ec)) try_add(sub, fname + "/");
-    }
+    // Hasta 3 niveles: <nombre>, <ns>/<nombre> y hf.co/<org>/<repo> (lo que deja `ov-serve pull hf.co/...`).
+    std::function<void(const fs::path&, const std::string&, int)> scan = [&](const fs::path& dir,
+                                                                            const std::string& prefix, int depth) {
+        std::error_code ec2;
+        for (auto& e : fs::directory_iterator(dir, ec2)) {
+            const std::string fname = e.path().filename().string();
+            if (fname.starts_with(".") || try_add(e, prefix) || !e.is_directory()) continue;
+            if (depth < 2) scan(e.path(), prefix + fname + "/", depth + 1);
+        }
+    };
+    scan(models_dir_, "", 0);
 }
 
 // Estructura: manifests/<registry>/<namespace>/<modelo>/<tag> (JSON) y blobs/sha256-<hex>.
