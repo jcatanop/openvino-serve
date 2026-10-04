@@ -3,6 +3,25 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versionado [SemVer](https://semver.org/lang/es/).
 La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` en `CMakeLists.txt`.
 
+## [0.5.0] - 2026-10-04
+
+`pull`: descargar modelos ya convertidos sin Ollama ni Python, como `ollama pull`.
+
+### Añadido
+- `ov-serve pull <modelo> [--dry-run]` y `POST /api/pull` (con progreso NDJSON como Ollama: `ollama pull` funciona
+  contra ov-serve). Un nombre de Ollama (`qwen3:8b`, `qwen2.5-coder:7b`, `qwen3:8b-int8`) se traduce a un repo de
+  huggingface.co/OpenVINO; `hf.co/<org>/<repo>` descarga ese repo. Descarga fijando el commit, reanudable, con
+  SHA-256 por archivo, en `.partial/` hasta terminar; repetirlo actualiza o confirma que está al día. No pisa
+  carpetas que no haya creado `pull`. `HF_TOKEN` para repos privados o con licencia.
+- `DELETE /api/delete` (= `ollama rm`): borra el modelo de la carpeta de modelos (lo descarga antes si estaba
+  cargado).
+- La carpeta de modelos admite `hf.co/<org>/<repo>` (tres niveles).
+
+### Cambiado
+- Se enlaza OpenSSL (`libssl-dev` para compilar). cpp-httplib sigue siendo solo el servidor: su cliente recodifica
+  la query y rompe las URL firmadas de la CDN de Hugging Face, así que `pull` usa un cliente HTTPS propio.
+- SIGPIPE se ignora: escribir en una conexión cerrada ya no puede terminar el proceso.
+
 ## [0.4.0] - 2026-10-04
 
 Instalable: `ov-serve` se puede ejecutar desde cualquier carpeta y por cualquier usuario.
