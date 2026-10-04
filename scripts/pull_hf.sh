@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Descarga un modelo OpenVINO IR ya convertido desde Hugging Face a models/<nombre>.
+# Descarga un modelo OpenVINO IR ya convertido desde Hugging Face a $OVS_MODELS/<nombre>
+# (por defecto ~/.ov-serve/models, la misma carpeta que lee ov-serve).
 # Uso: scripts/pull_hf.sh OpenVINO/Qwen2.5-Coder-7B-Instruct-int4-ov [nombre-local, p.ej. qwen2.5-coder:7b]
 # Para repos privados/gated exporta HF_TOKEN.
 set -euo pipefail
 
 repo="${1:?uso: $0 <org/repo> [nombre-local]}"
 name="${2:-$(basename "$repo" | tr '[:upper:]' '[:lower:]')}"
-models="$(cd "$(dirname "$0")/.." && pwd)/models"
+models="${OVS_MODELS:-$HOME/.ov-serve/models}"
 dest="$models/$name"
-# Se descarga en models/.partial/<nombre> y se mueve al final: ov-serve nunca ve un modelo a medias.
+# Se descarga en $models/.partial/<nombre> y se mueve al final: ov-serve nunca ve un modelo a medias.
 work="$models/.partial/$name"
 auth=()
 [[ -n "${HF_TOKEN:-}" ]] && auth=(-H "Authorization: Bearer $HF_TOKEN")

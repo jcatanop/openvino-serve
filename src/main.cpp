@@ -20,7 +20,7 @@ void usage(const char* argv0) {
     std::cout << "Uso: " << argv0 << " [opciones]\n"
               << "  --host <ip>            (default 127.0.0.1, env OVS_HOST)\n"
               << "  --port <n>             (default 11434, env OVS_PORT)\n"
-              << "  --models-dir <dir>     modelos OpenVINO IR / .gguf (default ./models, env OVS_MODELS)\n"
+              << "  --models-dir <dir>     modelos OpenVINO IR / .gguf (default ~/.ov-serve/models, env OVS_MODELS)\n"
               << "  --ollama               listar tambien los GGUF de Ollama (~/.ollama/models); lentos en OpenVINO\n"
               << "  --ollama-dir <dir>     como --ollama, con otro almacen de Ollama\n"
               << "  --device <dev>         CPU | GPU | NPU | AUTO (default CPU, env OVS_DEVICE)\n"
@@ -41,7 +41,9 @@ std::string env_or(const char* name, std::string def) {
 int main(int argc, char** argv) {
     std::string host = env_or("OVS_HOST", "127.0.0.1");
     int port = 11434;
-    std::string models_dir = env_or("OVS_MODELS", "./models");
+    // Fijo en el home (como ~/.ollama/models) y no relativo al directorio actual: el binario instalado
+    // (scripts/install.sh) encuentra los modelos se ejecute desde donde se ejecute, y cada usuario los suyos.
+    std::string models_dir = env_or("OVS_MODELS", "~/.ov-serve/models");
     std::string ollama_dir = "~/.ollama/models";
     bool use_ollama = false;  // los GGUF via OpenVINO rinden peor que los IR: solo bajo demanda
     int threads = 8;
@@ -92,7 +94,8 @@ int main(int argc, char** argv) {
 
     std::optional<std::filesystem::path> ollama;
     if (use_ollama) ollama = ovs::expand_home(ollama_dir);
-    ovs::ModelRegistry registry(ovs::expand_home(models_dir), ollama);
+    models_dir = ovs::expand_home(models_dir);
+    ovs::ModelRegistry registry(models_dir, ollama);
     ovs::Engine engine(registry, cfg);
 
     httplib::Server srv;

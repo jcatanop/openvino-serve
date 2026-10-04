@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Convierte un modelo de Hugging Face a OpenVINO IR con optimum-intel y lo deja en models/<nombre>.
+# Convierte un modelo de Hugging Face a OpenVINO IR con optimum-intel y lo deja en
+# $OVS_MODELS/<nombre> (por defecto ~/.ov-serve/models, la misma carpeta que lee ov-serve).
 # Uso: scripts/convert.sh <org/repo> <nombre-ollama> [args extra de optimum-cli]
 #   scripts/convert.sh Qwen/Qwen2.5-Coder-7B-Instruct qwen2.5-coder:7b
 #
@@ -13,13 +14,14 @@ repo="${1:?uso: $0 <org/repo> <nombre> [args optimum]}"
 name="${2:?falta nombre}"
 shift 2
 root="$(cd "$(dirname "$0")/.." && pwd)"
-out="$root/models/$name"
-tmp="$root/models/.tmp-$(echo "$name" | tr ':/' '__')"
-log="$root/models/.logs/$(echo "$name" | tr ':/' '__').log"
+models="${OVS_MODELS:-$HOME/.ov-serve/models}"
+out="$models/$name"
+tmp="$models/.tmp-$(echo "$name" | tr ':/' '__')"
+log="$models/.logs/$(echo "$name" | tr ':/' '__').log"
 mem="${OVS_MEM_MAX:-19G}"
 fmt="${OVS_WEIGHT_FORMAT:-int4}"
 
-export HF_HUB_CACHE="${HF_HUB_CACHE:-$root/models/.hf-cache}"
+export HF_HUB_CACHE="${HF_HUB_CACHE:-$models/.hf-cache}"
 mkdir -p "$(dirname "$log")"
 [[ -e "$out" ]] && { echo "ya existe: $out"; exit 0; }
 

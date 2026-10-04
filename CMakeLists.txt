@@ -63,6 +63,35 @@ target_compile_options(ov-serve PRIVATE -Wall -Wextra)
 # `curl -d` manda Content-Type application/x-www-form-urlencoded y cpp-httplib limita esos cuerpos a 8 KB
 # (413). Ollama acepta cualquier tamano: imagenes en base64, documentos para embeddings, chats largos.
 target_compile_definitions(ov-serve PRIVATE CPPHTTPLIB_FORM_URL_ENCODED_PAYLOAD_MAX_LENGTH=1073741824)
-# Permite ejecutar el binario sin setupvars.sh
+# Permite ejecutar el binario sin setupvars.sh. Instalado (cmake --install / scripts/install.sh) busca el runtime
+# de OpenVINO en <prefijo>/lib/ov-serve. Se usa DT_RPATH (no RUNPATH) porque tambien vale para las dependencias de
+# las librerias y de los plugins que OpenVINO carga con dlopen (libtbb...): con RUNPATH tomarian las del sistema.
+target_link_options(ov-serve PRIVATE "LINKER:--disable-new-dtags")
 set_target_properties(ov-serve PROPERTIES
-  BUILD_RPATH "${OV_GENAI_ROOT}/runtime/lib/intel64;${OV_GENAI_ROOT}/runtime/3rdparty/tbb/lib")
+  BUILD_RPATH "${OV_GENAI_ROOT}/runtime/lib/intel64;${OV_GENAI_ROOT}/runtime/3rdparty/tbb/lib"
+  INSTALL_RPATH "\$ORIGIN/../lib/ov-serve")
+
+# --- Instalacion: <prefijo>/bin/ov-serve + <prefijo>/lib/ov-serve (solo lo que usa ov-serve del runtime) ---
+option(OVS_INSTALL_NPU "Instalar tambien el plugin NPU de OpenVINO (unos 160 MB)" OFF)
+set(OVS_RUNTIME_LIB "${OV_GENAI_ROOT}/runtime/lib/intel64")
+install(TARGETS ov-serve RUNTIME DESTINATION bin)
+install(DIRECTORY "${OVS_RUNTIME_LIB}/" DESTINATION lib/ov-serve
+  FILES_MATCHING
+    PATTERN "libopenvino.so*"
+    PATTERN "libopenvino_genai.so*"
+    PATTERN "libopenvino_tokenizers.so"
+    PATTERN "libopenvino_ir_frontend.so*"
+    PATTERN "libopenvino_gguf_frontend.so*"
+    PATTERN "libopenvino_intel_cpu_plugin.so"
+    PATTERN "libopenvino_intel_gpu_plugin.so"
+    PATTERN "libopenvino_auto_plugin.so"
+    PATTERN "libopenvino_auto_batch_plugin.so"
+    PATTERN "libopenvino_hetero_plugin.so"
+    PATTERN "cache.json"
+    PATTERN "pkgconfig" EXCLUDE)
+if(OVS_INSTALL_NPU)
+  install(DIRECTORY "${OVS_RUNTIME_LIB}/" DESTINATION lib/ov-serve
+    FILES_MATCHING PATTERN "libopenvino_intel_npu*" PATTERN "pkgconfig" EXCLUDE)
+endif()
+install(DIRECTORY "${OV_GENAI_ROOT}/runtime/3rdparty/tbb/lib/" DESTINATION lib/ov-serve
+  FILES_MATCHING PATTERN "lib*.so*" PATTERN "cmake" EXCLUDE PATTERN "pkgconfig" EXCLUDE)

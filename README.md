@@ -24,22 +24,26 @@ servidor sin cambios: escucha por defecto en `127.0.0.1:11434`.
 
 ## Modelos
 
-Se descubren automáticamente al arrancar y en cada petición:
+Se descubren automáticamente al arrancar y en cada petición, en la carpeta de modelos del usuario:
+**`~/.ov-serve/models`** por defecto (como `~/.ollama/models`), o la de `OVS_MODELS` / `--models-dir`. No depende
+del directorio desde el que se ejecute ov-serve, y cada usuario tiene la suya. Los scripts de descarga y conversión
+guardan en la misma carpeta. Si los modelos están en otro disco, basta un enlace simbólico:
+`ln -s /ruta/a/models ~/.ov-serve/models`.
 
-1. **OpenVINO IR** — `models/<nombre>/openvino_model.xml` (+ tokenizer/detokenizer IR). Es el formato
+1. **OpenVINO IR** — `<modelos>/<nombre>/openvino_model.xml` (+ tokenizer/detokenizer IR). Es el formato
    nativo y el más rápido. Se pueden bajar ya convertidos de la organización
    [OpenVINO en Hugging Face](https://huggingface.co/OpenVINO):
    ```sh
    scripts/pull_hf.sh OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov qwen2.5-1.5b-int4
    ```
    o convertir cualquier modelo HF con `optimum-cli export openvino --weight-format int4 ...`.
-2. **GGUF** — `models/<nombre>.gguf`.
+2. **GGUF** — `<modelos>/<nombre>.gguf`.
 3. **Almacén de Ollama** (solo con `--ollama`) — lee `~/.ollama/models/manifests` y carga directamente los blobs GGUF
    (ej. `qwen2.5-coder:7b`). Soporte experimental de GenAI: solo algunas arquitecturas
    (llama, qwen2, qwen3…) y cuantizaciones (Q4_0, Q4_1, Q4_K, Q8_0, F16).
 
-Si el nombre existe en `models/` y en Ollama, gana `models/`. Se admite un nivel de namespace:
-`models/batiai/gemma4-e4b:q4/` se expone como `batiai/gemma4-e4b:q4`. Los GGUF vía OpenVINO rinden bastante
+Si el nombre existe en la carpeta de modelos y en Ollama, gana la carpeta de modelos. Se admite un nivel de namespace:
+`<modelos>/batiai/gemma4-e4b:q4/` se expone como `batiai/gemma4-e4b:q4`. Los GGUF vía OpenVINO rinden bastante
 peor que los IR, por eso Ollama está desactivado por defecto.
 
 ## Compilar
@@ -51,8 +55,25 @@ scripts/fetch_openvino_genai.sh     # descarga OpenVINO GenAI 2026.4 en third_pa
 cmake -S . -B build
 cmake --build build -j
 ./build/ov-serve --help
-./build/ov-serve --version     # ov-serve 0.3.3 (commit abc1234)
+./build/ov-serve --version     # ov-serve 0.4.0 (commit abc1234)
 ```
+
+### Instalar
+
+`scripts/install.sh` compila en Release e instala el binario con el runtime de OpenVINO que usa (≈150 MB, sin los
+frontends de ONNX/TF/PyTorch), para ejecutar `ov-serve` desde cualquier carpeta sin depender del repo:
+
+```sh
+scripts/install.sh                       # ~/.local/bin/ov-serve + ~/.local/lib/ov-serve/  (solo tu usuario)
+scripts/install.sh --prefix /usr/local    # todos los usuarios (sudo solo para copiar)
+scripts/install.sh --pull                # git pull --ff-only y reinstalar: la última versión de la rama
+scripts/install.sh --npu                 # incluir el plugin NPU (~160 MB más)
+scripts/install.sh --uninstall [--prefix /usr/local]
+```
+
+Reinstalar es actualizar: se borra la versión anterior (binario y librerías) y se muestra la versión de antes y la
+de ahora. Un `ov-serve` en marcha sigue con la versión vieja hasta reiniciarlo. Los modelos no se tocan.
+El binario instalado busca sus librerías en `<prefijo>/lib/ov-serve` (RPATH `$ORIGIN/../lib/ov-serve`).
 
 ### Versionado
 
@@ -61,14 +82,14 @@ cmake --build build -j
 - La muestran el banner de arranque, `--version` y `GET /api/version`.
 - Cada versión tiene su tag de git (`v0.1.0`) y su entrada en `CHANGELOG.md`.
 
-El binario lleva RPATH al paquete de `third_party/`, no hace falta `setupvars.sh`.
+El binario de `build/` lleva RPATH al paquete de `third_party/`, no hace falta `setupvars.sh`.
 
 ## Uso
 
 ```sh
-./build/ov-serve                         # CPU, puerto 11434, modelos en ./models + Ollama
-./build/ov-serve --device GPU            # iGPU Intel (ver abajo)
-./build/ov-serve --port 11435 --ollama     # incluir también los GGUF de Ollama
+ov-serve                                 # CPU, puerto 11434, modelos en ~/.ov-serve/models
+ov-serve --device GPU                    # iGPU Intel (ver abajo)
+ov-serve --port 11435 --ollama           # incluir también los GGUF de Ollama
 
 ollama list
 ollama run qwen2.5-1.5b-int4 "hola"
@@ -208,7 +229,7 @@ Conclusiones:
 
 ## Equivalencias de los modelos de Ollama
 
-Los modelos IR se guardan en `models/` con **el mismo nombre que en Ollama**, así un cliente puede comparar ambos
+Los modelos IR se guardan en `~/.ov-serve/models` con **el mismo nombre que en Ollama**, así un cliente puede comparar ambos
 servidores cambiando solo el puerto. Descarga: `scripts/pull_hf.sh <repo> <nombre>`.
 
 | Ollama | Equivalente OpenVINO IR | Estado |
