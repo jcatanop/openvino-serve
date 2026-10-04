@@ -3,6 +3,21 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versionado [SemVer](https://semver.org/lang/es/).
 La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` en `CMakeLists.txt`.
 
+## [0.6.0] - 2026-10-04
+
+ov-serve ya no necesita Ollama para nada: descarga, lista y borra modelos por sí mismo.
+
+### Añadido
+- `ov-serve list` (o `ls`): como `ollama list` (nombre, id, tamaño, fecha) más las capacidades de cada modelo; con
+  `--ollama`, una columna SOURCE distingue la carpeta de modelos del almacén de Ollama.
+- `ov-serve rm <modelo>...`: como `ollama rm`. No borra modelos del almacén de Ollama.
+- `ov-serve serve [opciones]`, alias del servidor como `ollama serve`. Un comando desconocido da error.
+- `--help` lista todos los comandos y opciones.
+
+### Cambiado
+- README reorganizado: inicio rápido, referencia de comandos y opciones (con su equivalente en Ollama), uso del
+  servidor con ejemplos, modelos y descargas, compilar e instalar.
+
 ## [0.5.0] - 2026-10-04
 
 `pull`: descargar modelos ya convertidos sin Ollama ni Python, como `ollama pull`.
