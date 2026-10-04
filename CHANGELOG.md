@@ -3,6 +3,23 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versionado [SemVer](https://semver.org/lang/es/).
 La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` en `CMakeLists.txt`.
 
+## [0.4.0] - 2026-10-04
+
+Instalable: `ov-serve` se puede ejecutar desde cualquier carpeta y por cualquier usuario.
+
+### Cambiado
+- La carpeta de modelos por defecto es `~/.ov-serve/models` (antes `./models`, relativa al directorio actual).
+  `OVS_MODELS` y `--models-dir` siguen teniendo prioridad. `scripts/pull_hf.sh` y `scripts/convert.sh` guardan en
+  la misma carpeta. Para seguir usando los modelos del repo: `ln -s <repo>/models ~/.ov-serve/models`.
+- El banner indica si la carpeta de modelos no existe todavía.
+- El binario se enlaza con DT_RPATH: las dependencias de OpenVINO (libtbb) salen siempre del paquete y no del
+  sistema.
+
+### Añadido
+- Reglas de `cmake --install` y `scripts/install.sh`: binario en `<prefijo>/bin` y runtime de OpenVINO en
+  `<prefijo>/lib/ov-serve` (por defecto `~/.local`; `--prefix /usr/local` para todos los usuarios, `--pull` para
+  actualizar a la última versión de la rama, `--npu`, `--uninstall`).
+
 ## [0.3.5] - 2026-10-03
 
 ### Corregido
