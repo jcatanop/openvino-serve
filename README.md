@@ -9,7 +9,8 @@ servidor sin cambios: escucha por defecto en `127.0.0.1:11434`.
 ## Inicio rápido
 
 ```sh
-# 1. Compilar e instalar (una vez; detalles en «Compilar e instalar»)
+# 1. Clonar, compilar e instalar (una vez; requisitos y detalles en «Compilar e instalar»)
+git clone https://github.com/<usuario>/openvino-serve.git && cd openvino-serve
 scripts/fetch_openvino_genai.sh && scripts/install.sh     # deja ov-serve en ~/.local/bin
 
 # 2. Descargar un modelo ya convertido a OpenVINO (de Hugging Face)
@@ -265,18 +266,66 @@ ov-serve rm qwen3:8b                    # borrarlo
 
 ## Compilar e instalar
 
-### Compilar
+Pasos para pasar de un clon del repo a un `ov-serve` funcionando. El repo solo trae el código: OpenVINO GenAI, las
+librerías de C++ y los modelos se descargan en los pasos 3, 4 y 6.
 
-Requisitos: CMake ≥ 3.20, compilador C++20, OpenSSL (`libssl-dev`, para `pull`) y conexión a internet (FetchContent
-baja cpp-httplib y nlohmann/json).
+**1. Requisitos.** Linux x86_64 con glibc ≥ 2.28, un compilador C++20 reciente (desarrollado con GCC 16 y CMake 4.3),
+CMake ≥ 3.20, git, curl, OpenSSL (para `pull`) y conexión a internet.
 
 ```sh
-scripts/fetch_openvino_genai.sh     # descarga OpenVINO GenAI 2026.4 en third_party/ (~140 MB)
+sudo apt install build-essential cmake git curl libssl-dev          # Debian / Ubuntu
+sudo dnf install gcc-c++ make cmake git curl openssl-devel          # Fedora / RHEL
+```
+
+**2. Clonar el repo.**
+
+```sh
+git clone https://github.com/<usuario>/openvino-serve.git
+cd openvino-serve
+```
+
+**3. Descargar OpenVINO GenAI** (el runtime de inferencia, ~140 MB, en `third_party/`, que git ignora):
+
+```sh
+scripts/fetch_openvino_genai.sh
+```
+
+Elige solo el paquete oficial que encaja con la glibc del sistema (Ubuntu 26/24/22/20 o RHEL 8) y comprueba su
+SHA-256. Para forzar uno: `scripts/fetch_openvino_genai.sh 2026.4 ubuntu24`. No hace falta instalar OpenVINO en
+el sistema ni ejecutar `setupvars.sh`.
+
+**4. Compilar.** La primera configuración baja también cpp-httplib, nlohmann/json y stb_image (FetchContent):
+
+```sh
 cmake -S . -B build
 cmake --build build -j
-./build/ov-serve --help
-./build/ov-serve --version     # ov-serve 0.6.0 (commit abc1234)
 ```
+
+**5. Comprobar el binario:**
+
+```sh
+./build/ov-serve --version     # ov-serve 0.6.0 (commit abc1234)
+./build/ov-serve --help
+```
+
+**6. Descargar un modelo y arrancar.** Los modelos van a `~/.ov-serve/models`, fuera del repo:
+
+```sh
+./build/ov-serve pull qwen3:8b       # o uno más pequeño para probar: qwen3:1.7b
+./build/ov-serve                     # servidor en 127.0.0.1:11434
+curl localhost:11434/api/chat -d '{"model":"qwen3:8b","stream":false,"messages":[{"role":"user","content":"hola"}]}'
+```
+
+**7. (Opcional) Instalar** para usar `ov-serve` desde cualquier carpeta, en vez de `./build/ov-serve` (ver abajo).
+
+Problemas frecuentes:
+
+- `No se encuentra OpenVINO GenAI en ...`: falta el paso 3 (o falló la descarga). Con el paquete en otro sitio:
+  `cmake -S . -B build -DOV_GENAI_ROOT=/ruta/al/paquete`.
+- `Could NOT find OpenSSL`: falta `libssl-dev` (`openssl-devel` en Fedora).
+- Errores de `GLIBC_2.xx not found` al arrancar: el paquete de OpenVINO es para un sistema más nuevo. Borra
+  `third_party/openvino_genai*` y repite el paso 3 indicando otro paquete (p. ej. `ubuntu22`).
+- Puerto 11434 ocupado (por ejemplo, por Ollama): `./build/ov-serve --port 11500`.
 
 ### Instalar
 

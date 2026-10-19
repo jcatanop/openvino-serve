@@ -12,6 +12,10 @@ endif()
 # OpenVINO GenAI: por defecto se usa el archivo oficial descomprimido en third_party/openvino_genai
 # (ver scripts/fetch_openvino_genai.sh). Se puede sobreescribir con -DOpenVINOGenAI_DIR=...
 set(OV_GENAI_ROOT "${CMAKE_SOURCE_DIR}/third_party/openvino_genai" CACHE PATH "Raiz del paquete OpenVINO GenAI")
+if(NOT OpenVINOGenAI_DIR AND NOT EXISTS "${OV_GENAI_ROOT}/runtime/cmake")
+  message(FATAL_ERROR "No se encuentra OpenVINO GenAI en ${OV_GENAI_ROOT}. Descargalo con "
+                      "scripts/fetch_openvino_genai.sh o indica otra ruta con -DOV_GENAI_ROOT=...")
+endif()
 list(APPEND CMAKE_PREFIX_PATH "${OV_GENAI_ROOT}/runtime/cmake")
 find_package(OpenVINOGenAI REQUIRED)
 

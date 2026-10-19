@@ -16,6 +16,12 @@ La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` 
 ### Cambiado
 - Un cambio de modelo espera a que terminen las peticiones en curso, con turno justo. Los GGUF siguen de uno en uno.
 - El prompt se construye con la plantilla de chat del tokenizador y se envía tokenizado (prompt_eval_count exacto).
+- `scripts/fetch_openvino_genai.sh` elige el paquete de OpenVINO GenAI según la glibc del sistema (Ubuntu 26/24/22/20
+  o RHEL 8) en vez de fijar el de Ubuntu 26; CMake explica cómo descargarlo si falta.
+
+### Documentación
+- README: guía para compilar desde un clon del repo (requisitos, clonar, descargar OpenVINO, compilar, probar,
+  problemas frecuentes).
 
 ## [0.6.0] - 2026-10-04
 
