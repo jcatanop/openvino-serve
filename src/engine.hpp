@@ -18,8 +18,6 @@
 #include "output_parser.hpp"
 
 namespace ov::genai {
-class LLMPipeline;
-class VLMPipeline;
 class TextEmbeddingPipeline;
 class Tokenizer;
 }
@@ -31,6 +29,11 @@ struct EngineConfig {
     std::string cache_dir;                          // cache de modelos compilados (acelera cargas en GPU)
     std::chrono::seconds default_keep_alive{300};   // igual que Ollama: 5 minutos
     size_t default_num_predict = 2048;
+    size_t num_parallel = 4;  // peticiones que generan a la vez (como OLLAMA_NUM_PARALLEL); el resto espera
+    // KV cache de continuous batching, en GB. Con tamano fijo, la prefix cache guarda varias conversaciones a la vez
+    // (un agente que vuelve tras otra peticion no recalcula su prompt); 0 = crece segun haga falta, pero entonces
+    // cada peticion nueva reutiliza los bloques de las anteriores y solo se aprovecha la ultima conversacion.
+    size_t kv_cache_gb = 4;
 };
 
 struct GenerateRequest {
@@ -99,8 +102,11 @@ struct StreamDelta {
     nlohmann::json tool_calls = nlohmann::json::array();
 };
 
-// Mantiene como maximo un modelo cargado (como Ollama con OLLAMA_MAX_LOADED_MODELS=1)
-// y serializa las peticiones: LLMPipeline no es thread-safe.
+class ChatSlot;  // modelo de chat cargado (engine.cpp)
+
+// Mantiene como maximo un modelo de chat cargado (como Ollama con OLLAMA_MAX_LOADED_MODELS=1) mas uno de
+// embeddings. Los modelos IR atienden varias peticiones a la vez (continuous batching); los GGUF, de una en una.
+// Una peticion para otro modelo espera a que terminen las del modelo cargado y entonces se cambia.
 class Engine {
 public:
     // Recibe cada fragmento generado; devolver false cancela la generacion.
@@ -126,29 +132,34 @@ public:
     const EngineConfig& config() const { return cfg_; }
 
 private:
-    int64_t ensure_loaded(const ModelInfo& info);  // requiere mtx_
+    // Reserva el modelo de chat para una peticion (cargandolo si hace falta) y devuelve el tiempo de carga en ns.
+    // Cada acquire() va con su release(), que aplica el keep_alive de la peticion.
+    std::pair<std::shared_ptr<ChatSlot>, int64_t> acquire(const ModelInfo& info);
+    void release(const std::shared_ptr<ChatSlot>& slot, std::optional<std::chrono::seconds> keep_alive);
+    // Descarga el modelo de chat (sin peticiones en curso). Requiere slot_mtx_ (lk), que suelta mientras libera.
+    void unload_chat(std::unique_lock<std::mutex>& lk);
     int64_t ensure_embedder(const ModelInfo& info);  // requiere emb_mtx_
     void clear_embedder();                          // requiere emb_mtx_
     std::filesystem::path gguf_link(const ModelInfo& info) const;
-    void clear_model();  // requiere mtx_
-    void touch(std::optional<std::chrono::seconds> keep_alive);  // requiere mtx_
     void touch_embedder(std::optional<std::chrono::seconds> keep_alive);  // requiere emb_mtx_
     void reaper_loop();
 
     const ModelRegistry& registry_;
     EngineConfig cfg_;
 
-    // mtx_ serializa carga/generacion; state_mtx_ protege current_ para que /api/ps no espere a generate().
-    // Escrituras de current_ requieren ambos; lecturas bastan con cualquiera de los dos.
-    mutable std::mutex mtx_;
+    // Hueco de chat: slot_mtx_ protege slot_, active_ (peticiones usandolo), loading_ (carga o descarga en curso,
+    // fuera del cerrojo) y waiting_swap_ (peticiones que esperan para cambiar de modelo: mientras haya alguna, no
+    // entran peticiones nuevas para el modelo cargado, asi no se quedan esperando para siempre).
+    mutable std::mutex slot_mtx_;
+    std::condition_variable slot_cv_;
+    std::shared_ptr<ChatSlot> slot_;
+    size_t active_ = 0;
+    bool loading_ = false;
+    size_t waiting_swap_ = 0;
+
+    // state_mtx_ protege current_ y emb_current_ (lo que lista /api/ps) sin esperar a cargas ni generaciones.
     mutable std::mutex state_mtx_;
-    std::unique_ptr<ov::genai::LLMPipeline> pipe_;  // modelos de texto
-    std::unique_ptr<ov::genai::VLMPipeline> vlm_;   // modelos multimodales (texto e imagenes)
     std::optional<LoadedModelInfo> current_;
-    TemplateTraits traits_;  // capacidades de la plantilla del modelo cargado
-    // Tokens que el detokenizador decodifica como U+FFFD aunque son texto (ver literal_tokens en engine.cpp):
-    // id -> texto que hay que emitir en su lugar.
-    std::unordered_map<int64_t, std::string> literal_tokens_;
 
     // Hueco de embeddings: emb_mtx_ serializa carga/uso; emb_current_ se escribe con emb_mtx_ y state_mtx_.
     mutable std::mutex emb_mtx_;

@@ -59,6 +59,8 @@ void print_banner(const BannerInfo& in) {
         o << ")";
     }
     std::error_code ec;
+    o << "\n  Parallel     : " << in.num_parallel << " requests at once (OpenVINO IR models), KV cache "
+      << (in.kv_cache_gb ? std::to_string(in.kv_cache_gb) + " GB" : std::string("auto")) << ", prefix caching on";
     o << "\n  Models dir   : " << in.models_dir
       << (std::filesystem::is_directory(in.models_dir, ec) ? "" : "  (does not exist yet)") << "\n"
       << "  Ollama GGUFs : " << (in.ollama_enabled ? "enabled (--ollama)" : "disabled") << "\n"

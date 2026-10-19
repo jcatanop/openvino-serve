@@ -63,7 +63,9 @@ qwen3-embedding:0.6b    489b98f331c5    642.5 MB  3 days ago     embedding
 | `--cache-dir <dir>` | servidor | `~/.cache/ov-serve` (modelos compilados: acelera cargas en GPU) | |
 | `--keep-alive <seg>` | servidor | `300` (`-1` = no descargar nunca) | |
 | `--num-predict <n>` | servidor | `2048` tokens por respuesta si el cliente no indica `num_predict` | |
-| `--threads <n>` | servidor | `8` hilos HTTP | |
+| `--parallel <n>` | servidor | `4` peticiones generando a la vez (modelos IR); las demás esperan su turno | `OVS_NUM_PARALLEL` |
+| `--kv-cache <GB>` | servidor | `4` GB de caché KV para esas peticiones y para recordar conversaciones (`0` = crece según haga falta) | `OVS_KV_CACHE` |
+| `--threads <n>` | servidor | `8` hilos HTTP (como mínimo `--parallel` + 4) | |
 
 Otras variables: `HF_TOKEN` (repos privados o con licencia en `pull`), `OVS_LOG_RAW=1` (el servidor escribe en
 stderr la salida de cada generación tal como la decodifica GenAI, con los tokens especiales: útil para ver por qué
@@ -99,6 +101,34 @@ Opciones de Ollama soportadas en `options`: `num_predict`, `temperature`, `top_p
 `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`. Sin `seed` se usa una semilla
 aleatoria en cada petición, como Ollama (GenAI usaría siempre la misma). `keep_alive` admite segundos o
 duraciones (`"10m"`, `"1h30m"`, `-1`).
+
+### Peticiones simultáneas
+
+Con modelos OpenVINO IR (de texto o multimodales) el servidor atiende varias peticiones a la vez con
+**continuous batching** (`ContinuousBatchingPipeline` de GenAI, lo que usa OpenVINO Model Server): en cada paso
+genera un token de cada petición activa, leyendo los pesos una sola vez para todas. Generar en CPU está limitado
+por el ancho de banda de memoria, así que varias peticiones cuestan casi lo mismo que una. Medido con
+`qwen2.5-coder:7b` en CPU (i7-1165G7), 64 tokens por petición:
+
+| Peticiones | Una tras otra (v0.6.0) | A la vez | Tokens/s en total |
+|---|---|---|---|
+| 1 | 16.8 s | 16.8 s | 3.8 |
+| 2 | 33.2 s | 18.0 s | 7.1 |
+| 4 | 66.9 s | 19.8 s | 12.9 (×3.4) |
+
+- `--parallel` (4 por defecto) limita cuántas generan a la vez; las demás esperan por orden de llegada. Más
+  paralelas dan más tokens/s en total, pero cada respuesta va algo más lenta y el primer token tarda más (los
+  prompts se procesan juntos).
+- La **caché de prefijos** guarda en la caché KV (`--kv-cache`, 4 GB) los prompts ya procesados: una conversación
+  que vuelve, aunque entretanto se hayan atendido otras, no recalcula su historia. Con un system prompt de ~1800
+  tokens, el turno de un agente que vuelve tras otra petición pasa de 33 s a 0.4 s (la v0.6.0 solo recordaba la
+  última conversación). Con `--kv-cache 0` la caché crece según haga falta, pero solo se aprovecha la última.
+- Cada petición tiene su propio analizador de razonamiento y herramientas, su `format`, `options` y semilla; si
+  el cliente se desconecta, solo se para la suya.
+- Una petición para **otro modelo** espera a que terminen las del modelo cargado y entonces se cambia (un modelo
+  de chat en memoria, como Ollama con `OLLAMA_MAX_LOADED_MODELS=1`); mientras espera, no entran peticiones nuevas
+  del modelo cargado, así ninguna se queda esperando para siempre. El modelo de embeddings va aparte.
+- Los modelos **GGUF** siguen con `LLMPipeline`: una petición a la vez.
 
 ### Con el CLI de Ollama (opcional)
 
@@ -280,7 +310,7 @@ El binario de `build/` lleva RPATH al paquete de `third_party/`, no hace falta `
 src/main.cpp            opciones y subcomandos, arranque del servidor HTTP (cpp-httplib, thread pool)
 src/cli.cpp             ov-serve list / rm
 src/api.cpp             rutas /api/* (Ollama, NDJSON) y /v1/* (OpenAI, SSE)
-src/engine.cpp          LLMPipeline/VLMPipeline (1 a la vez) + TextEmbeddingPipeline: carga perezosa, keep_alive,
+src/engine.cpp          ContinuousBatchingPipeline (IR) / LLMPipeline (GGUF) + TextEmbeddingPipeline: carga, keep_alive,
                         mapeo de opciones -> GenerationConfig, streaming por callback, métricas
 src/model_registry.cpp  descubrimiento de modelos (IR, GGUF, almacén de Ollama) y lectura de la plantilla
 src/output_parser.cpp   separa en streaming contenido, razonamiento y llamadas a herramientas
@@ -289,8 +319,9 @@ src/image.cpp           base64 -> imagen RGB (stb_image) -> ov::Tensor para VLMP
 src/pull.cpp            pull: nombre -> repo de Hugging Face, cliente HTTPS (OpenSSL), descarga verificada
 ```
 
-- Las peticiones se **serializan** (un `LLMPipeline` no es thread-safe). Para concurrencia real el siguiente
-  paso es `ov::genai::ContinuousBatchingPipeline` (lo que usa OpenVINO Model Server).
+- Modelos IR: `ContinuousBatchingPipeline` con un hilo propio que llama a `step()`; cada petición se encola, ese
+  hilo la añade entre dos pasos y la petición lee sus tokens de su `GenerationHandle` (ver «Peticiones
+  simultáneas»). GGUF: `LLMPipeline`, de una en una.
 - La plantilla de chat la aplica GenAI (Jinja del `tokenizer_config.json` o del GGUF), no los templates Go de Ollama.
 - Las métricas (`prompt_eval_count`, `eval_duration`, ...) salen de `PerfMetrics` de GenAI.
 

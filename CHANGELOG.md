@@ -3,6 +3,20 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versionado [SemVer](https://semver.org/lang/es/).
 La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` en `CMakeLists.txt`.
 
+## [Sin publicar] (rama explore/concurrency)
+
+### Añadido
+- Peticiones simultáneas con modelos OpenVINO IR (texto y multimodales): continuous batching con
+  `ContinuousBatchingPipeline`. En CPU, 4 peticiones a la vez generan ~3.4 veces más tokens por segundo en total
+  que de una en una, y cada una va casi tan rápida como sola.
+- `--parallel <n>` (`OVS_NUM_PARALLEL`, 4): peticiones generando a la vez; las demás esperan por orden de llegada.
+- `--kv-cache <GB>` (`OVS_KV_CACHE`, 4): caché KV con prefix caching; recuerda varias conversaciones (un agente
+  que vuelve tras otra petición no recalcula su prompt: 33 s -> 0.4 s con ~1800 tokens).
+
+### Cambiado
+- Un cambio de modelo espera a que terminen las peticiones en curso, con turno justo. Los GGUF siguen de uno en uno.
+- El prompt se construye con la plantilla de chat del tokenizador y se envía tokenizado (prompt_eval_count exacto).
+
 ## [0.6.0] - 2026-10-04
 
 ov-serve ya no necesita Ollama para nada: descarga, lista y borra modelos por sí mismo.

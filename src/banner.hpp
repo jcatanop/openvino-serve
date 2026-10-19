@@ -19,6 +19,8 @@ struct BannerInfo {
     bool ollama_store_exists = false;
     std::vector<std::string> available_devices;  // p.ej. {"CPU", "GPU"}
     std::vector<ModelInfo> models;
+    size_t num_parallel = 1;
+    size_t kv_cache_gb = 0;
 };
 
 // Mensaje de bienvenida (en ingles) con version, dispositivos, modelos y tips de uso.

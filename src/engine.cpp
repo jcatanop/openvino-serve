@@ -4,12 +4,13 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <random>
+#include <openvino/genai/continuous_batching_pipeline.hpp>
 #include <openvino/genai/llm_pipeline.hpp>
 #include <openvino/genai/rag/text_embedding_pipeline.hpp>
 #include <openvino/genai/text_streamer.hpp>
-#include <openvino/genai/visual_language/pipeline.hpp>
 
 #include "json_grammar.hpp"
 #include "util.hpp"
@@ -29,7 +30,7 @@ Engine::~Engine() {
     if (reaper_.joinable()) reaper_.join();
 }
 
-// Descarga el modelo cuando vence su keep_alive.
+// Descarga los modelos cuando vence su keep_alive (el de chat, solo si no hay peticiones en curso).
 void Engine::reaper_loop() {
     std::unique_lock lk(reaper_mtx_);
     while (!stop_) {
@@ -37,12 +38,19 @@ void Engine::reaper_loop() {
         auto expired = [](const std::optional<LoadedModelInfo>& m) {
             return m && !m->never_expires && std::chrono::system_clock::now() >= m->expires_at;
         };
-        // try_lock: si hay una generacion en curso el modelo esta en uso (y se renovara al terminar); esperarla
-        // aqui retrasaria tambien la descarga del otro hueco.
-        if (std::unique_lock g(mtx_, std::try_to_lock); g && expired(current_)) {
-            std::cerr << "[engine] keep_alive vencido, descargando " << current_->model.name << "\n";
-            clear_model();
+        {
+            std::unique_lock sl(slot_mtx_);
+            bool chat_expired;
+            {
+                std::lock_guard st(state_mtx_);
+                chat_expired = expired(current_);
+            }
+            if (slot_ && active_ == 0 && !loading_ && chat_expired) {
+                std::cerr << "[engine] keep_alive vencido, descargando " << current_->model.name << "\n";
+                unload_chat(sl);
+            }
         }
+        // try_lock: si hay embeddings en curso el modelo esta en uso (y se renovara al terminar).
         if (std::unique_lock g(emb_mtx_, std::try_to_lock); g && expired(emb_current_)) {
             std::cerr << "[engine] keep_alive vencido, descargando " << emb_current_->model.name << "\n";
             clear_embedder();
@@ -99,14 +107,6 @@ int64_t Engine::ensure_embedder(const ModelInfo& info) {
     std::lock_guard s(state_mtx_);
     emb_current_ = LoadedModelInfo{info, {}, false};
     return ns_between(t0, t1);
-}
-
-void Engine::clear_model() {
-    pipe_.reset();
-    vlm_.reset();
-    literal_tokens_.clear();
-    std::lock_guard s(state_mtx_);
-    current_.reset();
 }
 
 // GenAI reconoce los GGUF por la extension; los blobs de Ollama no la tienen,
@@ -174,38 +174,273 @@ private:
     std::unique_ptr<ov::genai::TextStreamer> inner_;
 };
 
-int64_t Engine::ensure_loaded(const ModelInfo& info) {
-    if (current_ && current_->model.name == info.name && (pipe_ || vlm_)) return 0;
+// Modelo de chat cargado. Los IR (de texto o multimodales) usan ContinuousBatchingPipeline: un hilo propio llama a
+// step() y cada peticion añade la suya (add_request) y lee sus tokens de su GenerationHandle, asi varias peticiones
+// avanzan en el mismo paso (los pesos se leen una vez para todas: en CPU, 4 peticiones generan ~3.4 veces mas
+// tokens por segundo que de una en una). Con prefix caching, reenviar una conversacion reutiliza lo ya calculado.
+// Los GGUF usan LLMPipeline, de una peticion en una.
+class ChatSlot {
+public:
+    ChatSlot(const ModelInfo& m, const EngineConfig& cfg, const std::filesystem::path& path)
+        : info(m), seats_(std::max<size_t>(1, cfg.num_parallel)) {
+        ov::AnyMap props;
+        if (!cfg.cache_dir.empty()) props[ov::cache_dir.name()] = cfg.cache_dir;
+        if (m.format == ModelFormat::OpenVINO_IR) {
+            ov::genai::SchedulerConfig sc;
+            sc.max_num_seqs = std::max<size_t>(1, cfg.num_parallel);
+            sc.cache_size = cfg.kv_cache_gb;
+            sc.enable_prefix_caching = true;
+            sc.dynamic_split_fuse = true;
+            cb_ = std::make_unique<ov::genai::ContinuousBatchingPipeline>(path, sc, cfg.device, props);
+            tokenizer = cb_->get_tokenizer();
+            base_config = cb_->get_config();
+            stepper_ = std::thread([this] { loop(); });
+        } else {
+            llm_ = std::make_unique<ov::genai::LLMPipeline>(path, cfg.device, props);
+            tokenizer = llm_->get_tokenizer();
+            base_config = llm_->get_generation_config();
+        }
+        traits = analyze_template(tokenizer.get_chat_template());
+        literal_tokens = ovs::literal_tokens(tokenizer);
+    }
+    ~ChatSlot() {
+        {
+            std::lock_guard lk(queue_mtx_);
+            stop_ = true;
+        }
+        work_cv_.notify_all();
+        if (stepper_.joinable()) stepper_.join();
+        for (auto& p : queue_)  // peticiones que no llegaron a entrar
+            p->handle.set_exception(std::make_exception_ptr(std::runtime_error("model unloaded")));
+    }
+    ChatSlot(const ChatSlot&) = delete;
+    ChatSlot& operator=(const ChatSlot&) = delete;
 
-    clear_model();
+    const ModelInfo info;
+    ov::genai::Tokenizer tokenizer;
+    TemplateTraits traits;
+    std::unordered_map<int64_t, std::string> literal_tokens;
+    ov::genai::GenerationConfig base_config;
 
-    std::cerr << "[engine] cargando " << info.name << " (" << format_name(info.format) << (info.vlm ? ", vlm" : "") << ") en " << cfg_.device
-              << " desde " << info.path << "\n";
-    auto t0 = steady::now();
-    ov::AnyMap props;
-    if (!cfg_.cache_dir.empty()) props[ov::cache_dir.name()] = cfg_.cache_dir;
-    if (info.vlm) vlm_ = std::make_unique<ov::genai::VLMPipeline>(info.path, cfg_.device, props);
-    else pipe_ = std::make_unique<ov::genai::LLMPipeline>(gguf_link(info), cfg_.device, props);
-    auto t1 = steady::now();
-    auto tokenizer = vlm_ ? vlm_->get_tokenizer() : pipe_->get_tokenizer();
-    traits_ = analyze_template(tokenizer.get_chat_template());
-    literal_tokens_ = literal_tokens(tokenizer);
-    if (!literal_tokens_.empty())
-        std::cerr << "[engine] " << literal_tokens_.size() << " tokens con forma de byte se emitiran como texto\n";
-    std::cerr << "[engine] cargado en " << ns_between(t0, t1) / 1'000'000 << " ms\n";
+    bool batched() const { return cb_ != nullptr; }
+    bool broken() {
+        std::lock_guard lk(step_mtx_);
+        return !error_.empty();
+    }
 
-    std::lock_guard s(state_mtx_);
-    current_ = LoadedModelInfo{info, {}, false};
-    return ns_between(t0, t1);
+    // Continuous batching. Solo el hilo de step() toca la pipeline: la peticion se encola y ese hilo la añade
+    // entre dos pasos (un VLM usa el mismo embedder en add_request y en step). Los modelos de texto reciben los
+    // ids ya tokenizados (asi se cuentan y no se añade otro BOS a una plantilla que ya lo lleva); los multimodales,
+    // el texto y las imagenes.
+    ov::genai::GenerationHandle add_request(const ov::Tensor& ids, const std::string& prompt,
+                                            const std::vector<ov::Tensor>& images,
+                                            const ov::genai::GenerationConfig& cfg) {
+        auto p = std::make_shared<Pending>(Pending{ids, prompt, images, cfg, {}});
+        auto handle = p->handle.get_future();
+        {
+            std::lock_guard lk(queue_mtx_);
+            if (stop_) throw std::runtime_error("model unloaded");
+            queue_.push_back(p);
+        }
+        work_cv_.notify_one();
+        return handle.get();  // relanza el error de add_request, si lo hubo
+    }
+    // Plaza para generar: como mucho --parallel peticiones a la vez (max_num_seqs de GenAI no las limita); el
+    // resto espera aqui su turno, por orden de llegada.
+    class Seat {
+    public:
+        explicit Seat(ChatSlot& s) : s_(s) {
+            std::unique_lock lk(s_.seat_mtx_);
+            const uint64_t ticket = s_.next_ticket_++;
+            s_.seat_cv_.wait(lk, [&] { return s_.serving_ == ticket && s_.in_use_ < s_.seats_; });
+            ++s_.serving_;
+            ++s_.in_use_;
+            s_.seat_cv_.notify_all();  // el siguiente en la cola puede entrar si queda plaza
+        }
+        ~Seat() {
+            {
+                std::lock_guard lk(s_.seat_mtx_);
+                --s_.in_use_;
+            }
+            s_.seat_cv_.notify_all();
+        }
+        Seat(const Seat&) = delete;
+        Seat& operator=(const Seat&) = delete;
+
+    private:
+        ChatSlot& s_;
+    };
+
+    // Espera a que termine un paso posterior a `seen` (o a que pase `timeout`) y devuelve el contador de pasos.
+    // Usa su propio cerrojo, que el hilo de step() no tiene cogido mientras calcula.
+    uint64_t wait_step(uint64_t seen, std::chrono::milliseconds timeout) {
+        std::unique_lock lk(step_mtx_);
+        step_cv_.wait_for(lk, timeout, [&] { return steps_ != seen || !error_.empty(); });
+        if (!error_.empty()) throw std::runtime_error("generation failed: " + error_);
+        return steps_;
+    }
+
+    // GGUF: una generacion a la vez.
+    ov::genai::EncodedResults generate_serial(const ov::genai::TokenizedInputs& in, const ov::genai::GenerationConfig& cfg,
+                                              const ov::genai::StreamerVariant& streamer) {
+        std::lock_guard lk(serial_mtx_);
+        return llm_->generate(in, cfg, streamer);
+    }
+
+private:
+    struct Pending {
+        ov::Tensor ids;
+        std::string prompt;
+        std::vector<ov::Tensor> images;
+        ov::genai::GenerationConfig cfg;
+        std::promise<ov::genai::GenerationHandle> handle;
+    };
+
+    void loop() {
+        for (;;) {
+            std::vector<std::shared_ptr<Pending>> incoming;
+            {
+                std::unique_lock lk(queue_mtx_);
+                if (!stop_ && queue_.empty() && !cb_->has_non_finished_requests())
+                    work_cv_.wait(lk, [&] { return stop_ || !queue_.empty(); });
+                if (stop_) return;
+                incoming.swap(queue_);
+            }
+            for (auto& p : incoming) {
+                try {
+                    const uint64_t id = next_id_++;
+                    p->handle.set_value(info.vlm ? cb_->add_request(id, p->prompt, p->images, p->cfg)
+                                                 : cb_->add_request(id, p->ids, p->cfg));
+                } catch (...) {
+                    p->handle.set_exception(std::current_exception());
+                }
+            }
+            if (!cb_->has_non_finished_requests()) continue;
+            try {
+                cb_->step();
+            } catch (const std::exception& e) {
+                // Estado de la pipeline desconocido: las peticiones fallan y el modelo se recarga en la siguiente.
+                {
+                    std::lock_guard lk(step_mtx_);
+                    error_ = e.what();
+                }
+                std::cerr << "[engine] step() fallo: " << e.what() << "\n";
+                step_cv_.notify_all();
+                std::unique_lock lk(queue_mtx_);
+                for (auto& p : queue_) p->handle.set_exception(std::make_exception_ptr(std::runtime_error(e.what())));
+                queue_.clear();
+                work_cv_.wait(lk, [&] { return stop_; });
+                return;
+            }
+            {
+                std::lock_guard lk(step_mtx_);
+                ++steps_;
+            }
+            step_cv_.notify_all();
+        }
+    }
+
+    std::unique_ptr<ov::genai::ContinuousBatchingPipeline> cb_;  // solo la usa el hilo de step()
+    std::unique_ptr<ov::genai::LLMPipeline> llm_;
+    std::mutex serial_mtx_;  // LLMPipeline
+    std::mutex queue_mtx_;   // queue_ y stop_
+    std::condition_variable work_cv_;
+    std::vector<std::shared_ptr<Pending>> queue_;
+    bool stop_ = false;
+    std::mutex step_mtx_;    // steps_ y error_
+    std::condition_variable step_cv_;
+    uint64_t steps_ = 0;
+    std::string error_;
+    uint64_t next_id_ = 0;   // solo el hilo de step()
+    std::mutex seat_mtx_;    // plazas (Seat)
+    std::condition_variable seat_cv_;
+    const size_t seats_;
+    size_t in_use_ = 0;
+    uint64_t next_ticket_ = 0, serving_ = 0;
+    std::thread stepper_;    // el ultimo: arranca con todo lo anterior ya construido
+};
+
+std::pair<std::shared_ptr<ChatSlot>, int64_t> Engine::acquire(const ModelInfo& info) {
+    std::unique_lock lk(slot_mtx_);
+    bool waiting = false;
+    for (;;) {
+        const bool same = slot_ && slot_->info.name == info.name && !slot_->broken();
+        if (same && !loading_ && (waiting_swap_ == 0 || waiting)) {
+            if (waiting) --waiting_swap_;
+            ++active_;
+            return {slot_, 0};
+        }
+        if (!same && active_ == 0 && !loading_) {
+            if (waiting) --waiting_swap_;
+            if (slot_) unload_chat(lk);  // un solo modelo de chat en memoria: se libera antes de cargar el otro
+            loading_ = true;
+            lk.unlock();
+            std::cerr << "[engine] cargando " << info.name << " (" << format_name(info.format)
+                      << (info.vlm ? ", vlm" : "") << (info.format == ModelFormat::OpenVINO_IR ? ", continuous batching x" + std::to_string(cfg_.num_parallel) : std::string()) << ") en " << cfg_.device << " desde " << info.path << "\n";
+            auto t0 = steady::now();
+            std::shared_ptr<ChatSlot> fresh;
+            std::exception_ptr err;
+            try {
+                fresh = std::make_shared<ChatSlot>(info, cfg_, gguf_link(info));
+            } catch (...) {
+                err = std::current_exception();
+            }
+            const int64_t ns = ns_between(t0, steady::now());
+            lk.lock();
+            loading_ = false;
+            slot_cv_.notify_all();
+            if (err) std::rethrow_exception(err);
+            if (!fresh->literal_tokens.empty())
+                std::cerr << "[engine] " << fresh->literal_tokens.size()
+                          << " tokens con forma de byte se emitiran como texto\n";
+            std::cerr << "[engine] cargado en " << ns / 1'000'000 << " ms\n";
+            slot_ = fresh;
+            ++active_;
+            {
+                std::lock_guard st(state_mtx_);
+                current_ = LoadedModelInfo{info, std::chrono::system_clock::now() + cfg_.default_keep_alive, false};
+            }
+            return {slot_, ns};
+        }
+        if (!same && !waiting) {
+            waiting = true;
+            ++waiting_swap_;
+        }
+        slot_cv_.wait(lk);
+    }
 }
 
-void Engine::touch(std::optional<std::chrono::seconds> keep_alive) {
-    if (!current_) return;
-    auto ka = keep_alive.value_or(cfg_.default_keep_alive);
-    if (ka.count() == 0) return clear_model();
-    std::lock_guard s(state_mtx_);
-    current_->never_expires = ka.count() < 0;
-    current_->expires_at = std::chrono::system_clock::now() + ka;
+void Engine::release(const std::shared_ptr<ChatSlot>& slot, std::optional<std::chrono::seconds> keep_alive) {
+    std::unique_lock lk(slot_mtx_);
+    --active_;
+    if (slot == slot_) {
+        const auto ka = keep_alive.value_or(cfg_.default_keep_alive);
+        if (ka.count() == 0 && active_ == 0 && !loading_) {
+            unload_chat(lk);
+        } else {
+            // keep_alive 0 con otras peticiones en curso: el reaper lo descarga cuando terminen.
+            std::lock_guard st(state_mtx_);
+            if (current_) {
+                current_->never_expires = ka.count() < 0;
+                current_->expires_at = std::chrono::system_clock::now() + std::max(ka, std::chrono::seconds(0));
+            }
+        }
+    }
+    slot_cv_.notify_all();
+}
+
+void Engine::unload_chat(std::unique_lock<std::mutex>& lk) {
+    auto old = std::move(slot_);
+    {
+        std::lock_guard st(state_mtx_);
+        current_.reset();
+    }
+    loading_ = true;  // nadie carga otro modelo mientras se libera este
+    lk.unlock();
+    old.reset();  // espera al hilo de step() y libera pesos y KV cache
+    lk.lock();
+    loading_ = false;
+    slot_cv_.notify_all();
 }
 
 void Engine::touch_embedder(std::optional<std::chrono::seconds> keep_alive) {
@@ -332,18 +567,36 @@ ModelInfo Engine::validate(const GenerateRequest& req) const {
     return *info;
 }
 
+// Prompt final: la plantilla de chat del modelo con mensajes, system, tools y enable_thinking (o el texto tal cual
+// con raw).
+static std::string build_prompt(const GenerateRequest& req, const ChatSlot& slot, bool use_tools) {
+    if (!req.chat && req.raw) return req.prompt;
+    const json msgs = req.chat ? req.messages : json::array({{{"role", "user"}, {"content", req.prompt}}});
+    std::optional<ov::genai::JsonContainer> tools, extra;
+    if (use_tools) tools = ov::genai::JsonContainer::from_json_string(req.tools.dump());
+    if (req.think && slot.traits.thinking)
+        extra = ov::genai::JsonContainer::from_json_string(json{{"enable_thinking", *req.think}}.dump());
+    return slot.tokenizer.apply_chat_template(to_history(msgs, req.system), true, {}, tools, extra);
+}
+
 GenerateResult Engine::generate(const GenerateRequest& req, const ChunkCallback& on_chunk) {
     const ModelInfo info = validate(req);
     const bool use_tools = uses_tools(req);
 
-    std::lock_guard g(mtx_);
     auto t_start = steady::now();
     GenerateResult r;
-    r.load_duration = ensure_loaded(info);
-    check_traits(req, traits_);
+    auto [slot, load_ns] = acquire(info);
+    struct Release {  // release() tambien si algo lanza
+        Engine* e;
+        std::shared_ptr<ChatSlot> s;
+        std::optional<std::chrono::seconds> ka;
+        ~Release() { e->release(s, ka); }
+    } release_guard{this, slot, req.keep_alive};
+    r.load_duration = load_ns;
+    check_traits(req, slot->traits);
 
     // La salida pasa por OutputParser: separa razonamiento y llamadas a herramientas del contenido.
-    OutputParser parser(traits_, use_tools);
+    OutputParser parser(slot->traits, use_tools);
     if (use_tools) {
         std::vector<std::string> names;
         for (auto& t : req.tools)
@@ -368,63 +621,78 @@ GenerateResult Engine::generate(const GenerateRequest& req, const ChunkCallback&
         return v && *v && std::string(v) != "0";
     }();
     std::string raw;
-    auto callback = [&](std::string chunk) {
+    std::function<ov::genai::StreamingStatus(std::string)> callback = [&](std::string chunk) {
         if (log_raw) raw += chunk;
         return emit(parser.feed(chunk)) ? ov::genai::StreamingStatus::RUNNING : ov::genai::StreamingStatus::STOP;
     };
 
-    // LLMPipeline y VLMPipeline comparten la forma de generate(); VLM recibe ademas la lista de imagenes.
-    // Las metricas se leen aqui porque VLMDecodedResults redefine perf_metrics.
-    auto run = [&](auto& p, auto&&... images) {
-        auto cfg = make_config(p.get_generation_config(), req.options, cfg_.default_num_predict);
-        apply_format(cfg, req.format, req.model);
-        // Si las marcas (<|tool_call>, <|channel>...) son tokens especiales hay que conservarlas al decodificar.
-        ov::genai::StreamerVariant streamer;
-        ov::AnyMap detok;
-        if (traits_.needs_special_tokens) detok = {ov::genai::skip_special_tokens(false)};
-        if (!literal_tokens_.empty())
-            streamer = std::make_shared<LiteralTokenStreamer>(p.get_tokenizer(), callback, detok, literal_tokens_);
-        else if (traits_.needs_special_tokens)
-            streamer = std::make_shared<ov::genai::TextStreamer>(p.get_tokenizer(), callback, detok);
-        else streamer = std::function<ov::genai::StreamingStatus(std::string)>(callback);
+    auto cfg = make_config(slot->base_config, req.options, cfg_.default_num_predict);
+    apply_format(cfg, req.format, req.model);
+    const std::string prompt = build_prompt(req, *slot, use_tools);
+    // Si las marcas (<|tool_call>, <|channel>...) son tokens especiales hay que conservarlas al decodificar.
+    ov::AnyMap detok;
+    if (slot->traits.needs_special_tokens) detok = {ov::genai::skip_special_tokens(false)};
+    std::shared_ptr<ov::genai::StreamerBase> streamer;
+    if (!slot->literal_tokens.empty())
+        streamer = std::make_shared<LiteralTokenStreamer>(slot->tokenizer, callback, detok, slot->literal_tokens);
+    else streamer = std::make_shared<ov::genai::TextStreamer>(slot->tokenizer, callback, detok);
+    // Con plantilla, sin tokens especiales añadidos (la plantilla ya lleva el BOS si hace falta); raw, con ellos.
+    auto encoded = slot->tokenizer.encode(prompt, ov::genai::add_special_tokens(!req.chat && req.raw));
+    r.prompt_eval_count = encoded.input_ids.get_size();
 
-        auto chat_history = [&](const json& msgs) {
-            auto h = to_history(msgs, req.system);
-            if (use_tools) h.set_tools(ov::genai::JsonContainer::from_json_string(req.tools.dump()));
-            if (req.think && traits_.thinking)
-                h.set_extra_context(ov::genai::JsonContainer::from_json_string(
-                    json{{"enable_thinking", *req.think}}.dump()));
-            return h;
+    if (slot->batched()) {
+        ChatSlot::Seat seat(*slot);
+        const auto t_add = steady::now();
+        auto t_first = t_add;
+        auto handle = slot->add_request(encoded.input_ids, prompt, req.images, cfg);
+        bool stopped = false;
+        auto drain = [&] {
+            while (handle->can_read())
+                for (auto& [idx, out] : handle->read()) {
+                    for (int64_t tok : out.generated_ids) {
+                        if (r.eval_count++ == 0) t_first = steady::now();
+                        // El cliente se fue (o pidio parar): se para la peticion; el resto sigue generando.
+                        if (!stopped && streamer->write(tok) != ov::genai::StreamingStatus::RUNNING) {
+                            stopped = true;
+                            handle->stop();
+                        }
+                    }
+                    if (out.finish_reason == ov::genai::GenerationFinishReason::LENGTH) r.done_reason = "length";
+                }
         };
-        auto res = [&] {
-            if (req.chat) return p.generate(chat_history(req.messages), images..., cfg, streamer);
-            if (req.raw) {
-                cfg.apply_chat_template = false;
-                return p.generate(req.prompt, images..., cfg, streamer);
+        // Se mira el estado antes de vaciar: si ya habia terminado, lo vaciado es todo lo que habia. La espera tiene
+        // limite por si el ultimo paso termina entre la comprobacion y la espera.
+        uint64_t seen = 0;
+        for (;;) {
+            const auto status = handle->get_status();
+            drain();
+            if (status != ov::genai::GenerationStatus::RUNNING) {
+                if (status == ov::genai::GenerationStatus::IGNORED && !stopped)
+                    throw std::runtime_error("the request did not fit in the KV cache (raise --kv-cache)");
+                break;
             }
-            json msgs = json::array({{{"role", "user"}, {"content", req.prompt}}});
-            return p.generate(chat_history(msgs), images..., cfg, streamer);
-        }();
-
+            seen = slot->wait_step(seen, std::chrono::milliseconds(50));
+        }
+        if (!stopped) streamer->end();
+        const auto t_end = steady::now();
+        r.prompt_eval_duration = ns_between(t_add, t_first);
+        r.eval_duration = r.eval_count ? ns_between(t_first, t_end) : 0;
+    } else {
+        auto res = slot->generate_serial(ov::genai::TokenizedInputs{encoded.input_ids, encoded.attention_mask, std::nullopt}, cfg,
+                                         streamer);
         if (!res.finish_reasons.empty() && res.finish_reasons[0] == ov::genai::GenerationFinishReason::LENGTH)
             r.done_reason = "length";
         auto& pm = res.perf_metrics;
-        r.prompt_eval_count = pm.get_num_input_tokens();
         r.eval_count = pm.get_num_generated_tokens();
         const double ttft_ms = pm.get_ttft().mean;
         const double gen_ms = pm.get_generate_duration().mean;
         r.prompt_eval_duration = static_cast<int64_t>(ttft_ms * 1e6);
         r.eval_duration = static_cast<int64_t>(std::max(0.0, gen_ms - ttft_ms) * 1e6);
-    };
-    if (vlm_) run(*vlm_, req.images);
-    else run(*pipe_);
+    }
     emit(parser.finish());
     r.tool_calls = parser.tool_calls();
     if (log_raw) std::cerr << "[engine] salida en crudo de " << req.model << ":\n" << raw << "\n[engine] fin\n";
-
     r.total_duration = ns_between(t_start, steady::now());
-
-    touch(req.keep_alive);
     return r;
 }
 
@@ -474,13 +742,21 @@ int64_t Engine::load_only(const std::string& model, std::optional<std::chrono::s
         touch_embedder(keep_alive);
         return ns;
     }
-    std::lock_guard g(mtx_);
     if (keep_alive && keep_alive->count() == 0) {
-        if (current_ && current_->model.name == info->name) clear_model();
+        // Descargar: si hay peticiones en curso, en cuanto terminen (el reaper mira expires_at cada segundo).
+        std::unique_lock lk(slot_mtx_);
+        if (slot_ && slot_->info.name == info->name) {
+            if (active_ == 0 && !loading_) {
+                unload_chat(lk);
+            } else {
+                std::lock_guard st(state_mtx_);
+                if (current_) current_->never_expires = false, current_->expires_at = std::chrono::system_clock::now();
+            }
+        }
         return 0;
     }
-    auto ns = ensure_loaded(*info);
-    touch(keep_alive);
+    auto [slot, ns] = acquire(*info);
+    release(slot, keep_alive);
     return ns;
 }
 

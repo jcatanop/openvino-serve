@@ -41,6 +41,9 @@ void usage(const char* argv0_path) {
               << "  --cache-dir <dir>      cache de modelos compilados (default ~/.cache/ov-serve)\n"
               << "  --keep-alive <seg>     segundos que el modelo queda cargado (default 300, -1 = siempre)\n"
               << "  --num-predict <n>      tokens maximos por defecto (default 2048)\n"
+              << "  --parallel <n>         peticiones que generan a la vez con modelos IR (default 4, env OVS_NUM_PARALLEL)\n"
+              << "  --kv-cache <GB>        KV cache para esas peticiones y para recordar conversaciones (default 4;\n"
+              << "                         0 = crece segun haga falta, sin recordar varias; env OVS_KV_CACHE)\n"
               << "  --threads <n>          hilos HTTP (default 8)\n\n"
               << "Variables: OVS_LOG_RAW=1 (registrar la salida en crudo del modelo), HF_TOKEN (repos privados en pull).\n";
 }
@@ -66,6 +69,7 @@ int main(int argc, char** argv) {
     ovs::EngineConfig cfg;
     cfg.device = env_or("OVS_DEVICE", "CPU");
     cfg.cache_dir = "~/.cache/ov-serve";
+    std::string parallel_env = env_or("OVS_NUM_PARALLEL", ""), kv_env = env_or("OVS_KV_CACHE", "");
 
     // Subcomandos que no arrancan el servidor: pull, list (ls), rm. Trabajan sobre la carpeta de modelos.
     const std::string cmd = argc >= 2 ? argv[1] : "";
@@ -109,6 +113,8 @@ int main(int argc, char** argv) {
     // std::stoi/stoul lanzan con valores no numericos ("--port abc"): mensaje y salida 2 en vez de abortar.
     try {
         port = std::stoi(env_or("OVS_PORT", "11434"));
+        if (!parallel_env.empty()) cfg.num_parallel = std::stoul(parallel_env);
+        if (!kv_env.empty()) cfg.kv_cache_gb = std::stoul(kv_env);
         for (int i = first_opt; i < argc; ++i) {
             std::string a = argv[i];
             auto next = [&]() -> std::string {
@@ -129,6 +135,8 @@ int main(int argc, char** argv) {
             else if (a == "--keep-alive") cfg.default_keep_alive = std::chrono::seconds(std::stoll(next()));
             else if (a == "--num-predict") cfg.default_num_predict = std::stoul(next());
             else if (a == "--threads") threads = std::stoi(next());
+            else if (a == "--parallel") cfg.num_parallel = std::stoul(next());
+            else if (a == "--kv-cache") cfg.kv_cache_gb = std::stoul(next());
             else if (a == "-v" || a == "--version") {
                 std::cout << "ov-serve " << ovs::version_string() << "\n";
                 return 0;
@@ -154,6 +162,9 @@ int main(int argc, char** argv) {
     ovs::Engine engine(registry, cfg);
 
     httplib::Server srv;
+    if (cfg.num_parallel == 0) cfg.num_parallel = 1;
+    // Cada peticion en curso ocupa un hilo HTTP: tiene que haber hilos para todas y para /api/ps, /api/tags...
+    threads = std::max<int>(threads, static_cast<int>(cfg.num_parallel) + 4);
     srv.new_task_queue = [threads] { return new httplib::ThreadPool(threads); };
     srv.set_read_timeout(std::chrono::minutes(10));
     srv.set_write_timeout(std::chrono::minutes(10));
@@ -170,7 +181,8 @@ int main(int argc, char** argv) {
     std::signal(SIGTERM, [](int) { g_server->stop(); });
 
     ovs::BannerInfo banner{host, port, cfg.device, models_dir, ollama.has_value(),
-                           std::filesystem::exists(ovs::expand_home(ollama_dir)), {}, registry.list()};
+                           std::filesystem::exists(ovs::expand_home(ollama_dir)), {}, registry.list(),
+                           cfg.num_parallel, cfg.kv_cache_gb};
     try {
         banner.available_devices = ov::Core().get_available_devices();
     } catch (const std::exception&) {
