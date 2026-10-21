@@ -166,8 +166,16 @@ modelo: `completion` siempre, `tools` si la plantilla admite herramientas, `thin
 todos los submodelos).
 
 - **`tools`**: se pasan a la plantilla de chat del modelo y su salida se convierte en `message.tool_calls`
-  (`arguments` como objeto), igual que Ollama. Formatos reconocidos por la plantilla: Hermes/Qwen
-  (`<tool_call>{...}</tool_call>`) y Gemma 4 (`<|tool_call>call:nombre{...}<tool_call|>`). Si el modelo responde
+  (`arguments` como objeto), igual que Ollama. Formatos reconocidos por la plantilla:
+  - Hermes/Qwen: `<tool_call>{...}</tool_call>`.
+  - Qwen3-Coder: `<tool_call><function=nombre><parameter=clave>valor</parameter>...</function></tool_call>`, con
+    valores en texto (incluso de varias líneas). Los que el esquema de la herramienta declara como `integer`,
+    `number`, `boolean`, `object` o `array` se convierten (`True`/`False` incluidos).
+  - Mistral v0.3: `[TOOL_CALLS] [{...}, ...]`. Los ids de 9 caracteres que exige su plantilla se generan si el
+    cliente no los manda. Si el modelo escribe texto después de las llamadas, va en `content`.
+  - Gemma 4: `<|tool_call>call:nombre{...}<tool_call|>`.
+
+  Si el modelo responde
   la llamada como JSON suelto (qwen2.5-coder lo hace a menudo, a veces dentro de ```json; Gemma 4 a veces como
   `{"tool_calls":[...]}`), también se acepta, pero solo si toda la respuesta es ese JSON y el nombre es de una
   herramienta declarada. Los saltos de línea y tabuladores literales dentro de cadenas se escapan; nunca se

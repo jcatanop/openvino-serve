@@ -13,6 +13,13 @@ La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` 
 - `--kv-cache <GB>` (`OVS_KV_CACHE`, 4): caché KV con prefix caching; recuerda varias conversaciones (un agente
   que vuelve tras otra petición no recalcula su prompt: 33 s -> 0.4 s con ~1800 tokens).
 
+### Corregido
+- Llamadas a herramientas de Qwen3-Coder (`<function=...><parameter=...>`, formato XML): antes se perdían porque se
+  leían como JSON de Hermes. Los valores se convierten al tipo que declara el esquema de la herramienta.
+- Mistral v0.3 (`[TOOL_CALLS] [...]`): ahora declara `tools` y sus llamadas se reconocen, también varias seguidas y
+  en streaming. Antes daba 400 "does not support tools". Se generan los ids de 9 caracteres que exige su plantilla.
+- El token de fin ya no aparece como texto (`</s>`) en los modelos que conservan los tokens especiales.
+
 ### Cambiado
 - Un cambio de modelo espera a que terminen las peticiones en curso, con turno justo. Los GGUF siguen de uno en uno.
 - El prompt se construye con la plantilla de chat del tokenizador y se envía tokenizado (prompt_eval_count exacto).

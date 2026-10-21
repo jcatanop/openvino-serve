@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <deque>
 #include <future>
 #include <iostream>
 #include <random>
@@ -488,9 +489,13 @@ static ov::genai::GenerationConfig make_config(ov::genai::GenerationConfig cfg, 
 // Mensajes de Ollama -> ChatHistory de GenAI. Ademas de role/content se pasan:
 //  - tool_calls del asistente, con arguments como objeto (lo exigen algunas plantillas),
 //  - el nombre de la herramienta en los mensajes role:"tool" (Ollama usa tool_name; las plantillas, name).
-static ov::genai::ChatHistory to_history(const json& messages, const std::string& system) {
+//  - con mistral_ids, ids de 9 caracteres en las llamadas y en sus respuestas: la plantilla de Mistral los exige
+//    y los clientes de Ollama no los mandan.
+static ov::genai::ChatHistory to_history(const json& messages, const std::string& system, bool mistral_ids = false) {
     json msgs = json::array();
     bool has_system = false;
+    size_t next_id = 0;
+    std::deque<std::string> pending_ids;  // ids de llamadas aun sin respuesta, en orden
     for (auto& m : messages) {
         const json& c = m.contains("content") && !m["content"].is_null() ? m["content"] : json("");
         json out = {{"role", m.value("role", "user")}, {"content", c}};
@@ -504,12 +509,26 @@ static ov::genai::ChatHistory to_history(const json& messages, const std::string
                     fn["arguments"] = parsed.is_discarded() ? json::object() : parsed;
                 }
                 if (!tc.contains("type")) tc["type"] = "function";
+                if (mistral_ids) {
+                    if (!tc.contains("id") || !tc["id"].is_string() || tc["id"].get<std::string>().size() != 9) {
+                        std::string n = std::to_string(++next_id);
+                        tc["id"] = "call" + std::string(5 - std::min<size_t>(5, n.size()), '0') + n;
+                    }
+                    pending_ids.push_back(tc["id"]);
+                }
             }
             out["tool_calls"] = calls;
         }
         for (const char* k : {"tool_name", "name"})
             if (m.contains(k) && m[k].is_string()) out["name"] = m[k];
         if (m.contains("tool_call_id")) out["tool_call_id"] = m["tool_call_id"];
+        if (mistral_ids && out["role"] == "tool") {
+            const bool valid = out.contains("tool_call_id") && out["tool_call_id"].is_string() &&
+                               out["tool_call_id"].get<std::string>().size() == 9;
+            if (!valid && !pending_ids.empty()) out["tool_call_id"] = pending_ids.front();
+            if (!valid && pending_ids.empty()) out["tool_call_id"] = "call00000";
+            if (!pending_ids.empty()) pending_ids.pop_front();
+        }
         has_system |= out["role"] == "system";
         msgs.push_back(std::move(out));
     }
@@ -576,7 +595,7 @@ static std::string build_prompt(const GenerateRequest& req, const ChatSlot& slot
     if (use_tools) tools = ov::genai::JsonContainer::from_json_string(req.tools.dump());
     if (req.think && slot.traits.thinking)
         extra = ov::genai::JsonContainer::from_json_string(json{{"enable_thinking", *req.think}}.dump());
-    return slot.tokenizer.apply_chat_template(to_history(msgs, req.system), true, {}, tools, extra);
+    return slot.tokenizer.apply_chat_template(to_history(msgs, req.system, slot.traits.tools == ToolFormat::Mistral), true, {}, tools, extra);
 }
 
 GenerateResult Engine::generate(const GenerateRequest& req, const ChunkCallback& on_chunk) {
@@ -597,12 +616,7 @@ GenerateResult Engine::generate(const GenerateRequest& req, const ChunkCallback&
 
     // La salida pasa por OutputParser: separa razonamiento y llamadas a herramientas del contenido.
     OutputParser parser(slot->traits, use_tools);
-    if (use_tools) {
-        std::vector<std::string> names;
-        for (auto& t : req.tools)
-            if (t.contains("function") && t["function"].contains("name")) names.push_back(t["function"]["name"]);
-        parser.set_tool_names(std::move(names));
-    }
+    if (use_tools) parser.set_tools(req.tools);
     const bool keep_thinking = req.think.value_or(true);
     auto emit = [&](const OutputParser::Delta& d) {
         StreamDelta sd;
@@ -651,6 +665,8 @@ GenerateResult Engine::generate(const GenerateRequest& req, const ChunkCallback&
                 for (auto& [idx, out] : handle->read()) {
                     for (int64_t tok : out.generated_ids) {
                         if (r.eval_count++ == 0) t_first = steady::now();
+                        // El token de fin no es texto: conservando los especiales llegaria como "</s>" (Mistral).
+                        if (cfg.stop_token_ids.count(tok)) continue;
                         // El cliente se fue (o pidio parar): se para la peticion; el resto sigue generando.
                         if (!stopped && streamer->write(tok) != ov::genai::StreamingStatus::RUNNING) {
                             stopped = true;

@@ -39,6 +39,32 @@ size_t partial_suffix(const std::string& s, const std::vector<const std::string*
     return keep;
 }
 
+// Fin del primer valor JSON de s (una lista u objeto, tras espacios), contando corchetes fuera de las cadenas.
+// npos si aun no se ha cerrado. Si no empieza por [ o {, 0: no es una llamada.
+size_t json_value_end(const std::string& s) {
+    size_t i = 0;
+    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+    if (i == s.size()) return std::string::npos;
+    if (s[i] != '[' && s[i] != '{') return 0;
+    int depth = 0;
+    bool in_str = false, esc = false;
+    for (; i < s.size(); ++i) {
+        char c = s[i];
+        if (in_str) {
+            if (esc) esc = false;
+            else if (c == '\\') esc = true;
+            else if (c == '"') in_str = false;
+        } else if (c == '"') {
+            in_str = true;
+        } else if (c == '[' || c == '{') {
+            ++depth;
+        } else if ((c == ']' || c == '}') && --depth == 0) {
+            return i + 1;
+        }
+    }
+    return std::string::npos;
+}
+
 // Argumentos de Gemma 4 -> JSON: las cadenas van entre <|"|> y las claves sin comillas.
 std::string gemma_args_to_json(const std::string& in) {
     static const std::string q = "<|\"|>";
@@ -91,6 +117,33 @@ json parse_tool_call(ToolFormat fmt, const std::string& raw) {
         name = trim(body.substr(0, brace));
         args = json::parse(gemma_args_to_json(body.substr(brace)), nullptr, false);
         if (args.is_discarded()) return nullptr;
+    } else if (fmt == ToolFormat::Qwen3Coder) {
+        if (!body.empty() && body[0] == '{') return parse_tool_call(ToolFormat::Hermes, body);  // por si responde en JSON
+        static const std::string fn_tag = "<function=", p_tag = "<parameter=", p_end = "</parameter>";
+        size_t f = body.find(fn_tag);
+        if (f == std::string::npos) return nullptr;
+        size_t gt = body.find('>', f);
+        if (gt == std::string::npos) return nullptr;
+        name = trim(body.substr(f + fn_tag.size(), gt - f - fn_tag.size()));
+        args = json::object();
+        // Cada valor es texto literal (puede tener varias lineas): va entre "<parameter=k>\n" y "\n</parameter>".
+        for (size_t p = body.find(p_tag, gt); p != std::string::npos;) {
+            size_t kgt = body.find('>', p);
+            if (kgt == std::string::npos) break;
+            std::string key = trim(body.substr(p + p_tag.size(), kgt - p - p_tag.size()));
+            size_t vstart = kgt + 1, vend = body.find(p_end, vstart), next = vend;
+            if (vend == std::string::npos) {  // sin cierre: hasta el siguiente parametro o el fin de la funcion
+                next = std::min(body.find(p_tag, vstart), body.find("</function>", vstart));
+                vend = next == std::string::npos ? body.size() : next;
+            } else {
+                next = vend + p_end.size();
+            }
+            std::string value = body.substr(vstart, vend - vstart);
+            if (!value.empty() && value.front() == '\n') value.erase(0, 1);
+            if (!value.empty() && value.back() == '\n') value.pop_back();
+            if (!key.empty()) args[key] = value;
+            p = next == std::string::npos ? next : body.find(p_tag, next);
+        }
     } else {
         return nullptr;
     }
@@ -108,7 +161,11 @@ json parse_tool_call(ToolFormat fmt, const std::string& raw) {
 
 TemplateTraits analyze_template(const std::string& tpl) {
     TemplateTraits t;
-    if (contains(tpl, "<tool_call>")) t.tools = ToolFormat::Hermes;
+    if (contains(tpl, "[TOOL_CALLS]")) {
+        t.tools = ToolFormat::Mistral;
+        t.needs_special_tokens = true;  // [TOOL_CALLS] es un token especial
+    } else if (contains(tpl, "<function=")) t.tools = ToolFormat::Qwen3Coder;  // tambien usa <tool_call>: va antes
+    else if (contains(tpl, "<tool_call>")) t.tools = ToolFormat::Hermes;
     else if (contains(tpl, "<|tool_call>")) {
         t.tools = ToolFormat::Gemma4;
         t.needs_special_tokens = true;
@@ -128,8 +185,9 @@ TemplateTraits analyze_template(const std::string& tpl) {
 
 OutputParser::OutputParser(const TemplateTraits& traits, bool parse_tools, bool thinking_open) : t_(traits) {
     if (parse_tools) {
-        if (t_.tools == ToolFormat::Hermes) tool_start_ = "<tool_call>", tool_end_ = "</tool_call>";
+        if (t_.tools == ToolFormat::Hermes || t_.tools == ToolFormat::Qwen3Coder) tool_start_ = "<tool_call>", tool_end_ = "</tool_call>";
         if (t_.tools == ToolFormat::Gemma4) tool_start_ = "<|tool_call>", tool_end_ = "<tool_call|>";
+        if (t_.tools == ToolFormat::Mistral) tool_start_ = "[TOOL_CALLS]";  // sin cierre: hasta el final
     }
     if (thinking_open && t_.thinking) state_ = State::Thinking;
 }
@@ -153,8 +211,65 @@ json OutputParser::take_new_tool_calls() {
     return out;
 }
 
+void OutputParser::set_tools(const json& tools) {
+    tool_names_.clear();
+    tool_params_ = json::object();
+    for (auto& t : tools) {
+        const json& fn = t.contains("function") ? t["function"] : t;
+        if (!fn.is_object() || !fn.contains("name") || !fn["name"].is_string()) continue;
+        std::string name = fn["name"];
+        tool_names_.push_back(name);
+        if (fn.contains("parameters") && fn["parameters"].is_object() && fn["parameters"].contains("properties") &&
+            fn["parameters"]["properties"].is_object())
+            tool_params_[name] = fn["parameters"]["properties"];
+    }
+}
+
+// Qwen3-Coder escribe todos los valores como texto: los que el esquema declara de otro tipo (integer, number,
+// boolean, object, array) se interpretan como JSON si se puede; si no, se quedan como texto.
+void OutputParser::convert_arg_types(json& call) const {
+    auto& fn = call["function"];
+    auto props = tool_params_.find(fn["name"].get<std::string>());
+    if (props == tool_params_.end() || !fn["arguments"].is_object()) return;
+    for (auto& [key, value] : fn["arguments"].items()) {
+        if (!value.is_string() || !props->contains(key) || !(*props)[key].is_object()) continue;
+        const json& type = (*props)[key].value("type", json());
+        auto non_string = [](const json& t) { return t.is_string() && t.get<std::string>() != "string"; };
+        bool convert = non_string(type);
+        if (type.is_array()) {  // ["integer","null"]: solo si no admite texto
+            convert = std::none_of(type.begin(), type.end(), [](const json& t) { return t == "string"; });
+        }
+        if (!convert) continue;
+        std::string text = trim(value.get<std::string>());
+        std::string lower = text;
+        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (lower == "true" || lower == "false" || lower == "null") text = lower;  // a veces escribe True/False
+        else if (lower == "none") text = "null";                                   // al estilo de Python
+        auto parsed = json::parse(text, nullptr, false);
+        if (!parsed.is_discarded()) value = std::move(parsed);
+    }
+}
+
 void OutputParser::close_tool() {
+    if (t_.tools == ToolFormat::Mistral) {  // una lista JSON con todas las llamadas
+        std::string body = trim(tool_body_);
+        auto j = json::parse(body, nullptr, false);
+        if (j.is_discarded()) {  // texto alrededor de la lista: se toma de '[' a ']'
+            size_t a = body.find('['), b = body.rfind(']');
+            if (a != std::string::npos && b != std::string::npos && b > a)
+                j = json::parse(body.substr(a, b - a + 1), nullptr, false);
+        }
+        if (j.is_object()) j = json::array({j});
+        if (j.is_array())
+            for (auto& item : j) {
+                json call = parse_tool_call(ToolFormat::Hermes, item.dump());
+                if (!call.is_null()) tool_calls_.push_back(std::move(call));
+            }
+        tool_body_.clear();
+        return;
+    }
     json call = parse_tool_call(t_.tools, tool_body_);
+    if (!call.is_null() && t_.tools == ToolFormat::Qwen3Coder) convert_arg_types(call);
     if (!call.is_null()) tool_calls_.push_back(std::move(call));
     tool_body_.clear();
 }
@@ -218,6 +333,21 @@ void OutputParser::process(Delta& out, bool final) {
             state_ = State::Content;
             trim_content_ = true;
         } else {  // Tool
+            if (tool_end_.empty()) {  // Mistral: sin marca de cierre, la llamada acaba con su lista JSON
+                std::string s = tool_body_ + buf_;
+                size_t end = json_value_end(s);
+                if (end == std::string::npos) {  // aun incompleta
+                    tool_body_ = std::move(s);
+                    buf_.clear();
+                    break;
+                }
+                tool_body_ = s.substr(0, end);
+                buf_ = s.substr(end);
+                close_tool();
+                state_ = State::Content;
+                trim_content_ = true;
+                continue;
+            }
             size_t pos = buf_.find(tool_end_);
             if (pos == std::string::npos) {
                 size_t keep = final ? 0 : partial_suffix(buf_, {&tool_end_});

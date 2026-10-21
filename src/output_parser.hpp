@@ -11,6 +11,8 @@ enum class ToolFormat {
     None,    // la plantilla no admite tools
     Hermes,  // Qwen2.5/Qwen3/Hermes: <tool_call>{"name":..,"arguments":{..}}</tool_call>
     Gemma4,  // Gemma 4: <|tool_call>call:nombre{clave:<|"|>valor<|"|>}<tool_call|>
+    Mistral,     // Mistral v0.3: [TOOL_CALLS] [{"name":..,"arguments":{..}}, ...] hasta el final, sin marca de cierre
+    Qwen3Coder,  // Qwen3-Coder: <tool_call><function=nombre><parameter=clave>\nvalor\n</parameter></function></tool_call>
 };
 
 // Capacidades que se deducen de la plantilla de chat (como hace Ollama con la suya).
@@ -38,7 +40,9 @@ public:
     // Respaldo para modelos que responden la llamada como JSON suelto ({"name":..,"arguments":..},
     // a veces en un bloque ```json) en lugar de con sus marcas: solo cuenta si toda la respuesta es
     // ese JSON y el nombre coincide con una herramienta declarada. Mientras pueda serlo, se retiene.
-    void set_tool_names(std::vector<std::string> names) { tool_names_ = std::move(names); }
+    // tools: la lista de la peticion ([{"type":"function","function":{"name":..,"parameters":{..}}}]). Da los nombres
+    // declarados y los tipos de los parametros (Qwen3-Coder escribe los valores como texto sin comillas).
+    void set_tools(const nlohmann::json& tools);
 
     Delta feed(const std::string& chunk);
     Delta finish();  // vacia lo retenido al terminar la generacion
@@ -52,6 +56,7 @@ private:
     enum class State { Content, Thinking, Tool };
     void process(Delta& out, bool final);
     void close_tool();
+    void convert_arg_types(nlohmann::json& call) const;
     std::string filter_bare_json(const std::string& content, bool final);
     bool parse_bare_json(const std::string& text);
     bool parse_bare_json_once(const std::string& text);
@@ -68,6 +73,7 @@ private:
     nlohmann::json tool_calls_ = nlohmann::json::array();
     size_t reported_calls_ = 0;
     std::vector<std::string> tool_names_;
+    nlohmann::json tool_params_ = nlohmann::json::object();  // nombre -> parameters.properties
     enum class Bare { Undecided, Holding, Released } bare_ = Bare::Undecided;
     std::string held_;
 };
