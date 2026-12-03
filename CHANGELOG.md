@@ -3,7 +3,7 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versionado [SemVer](https://semver.org/lang/es/).
 La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` en `CMakeLists.txt`.
 
-## [Sin publicar] (rama explore/concurrency)
+## [Sin publicar]
 
 ### Añadido
 - Peticiones simultáneas con modelos OpenVINO IR (texto y multimodales): continuous batching con
@@ -29,6 +29,8 @@ La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` 
 ### Documentación
 - README: guía para compilar desde un clon del repo (requisitos, clonar, descargar OpenVINO, compilar, probar,
   problemas frecuentes).
+- README: pasos para instalar esta versión desde cero en otra máquina (URL del repo, requisitos de memoria,
+  prueba de peticiones simultáneas) y para actualizar una instalación existente.
 
 ## [0.6.0] - 2026-10-04
 
