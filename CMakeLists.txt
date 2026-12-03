@@ -18,6 +18,14 @@ if(NOT OpenVINOGenAI_DIR AND NOT EXISTS "${OV_GENAI_ROOT}/runtime/cmake")
 endif()
 list(APPEND CMAKE_PREFIX_PATH "${OV_GENAI_ROOT}/runtime/cmake")
 find_package(OpenVINOGenAI REQUIRED)
+# libopenvino_genai.so enlaza con libOpenCL.so.1 (cargador ICD) aunque solo se use la CPU, y el paquete no la trae:
+# sin ella el enlace falla con "undefined reference to clCreateBuffer...". Se comprueba aqui con un mensaje claro.
+find_library(OVS_OPENCL_LIB NAMES libOpenCL.so.1 OpenCL)
+if(NOT OVS_OPENCL_LIB)
+  message(FATAL_ERROR "Falta libOpenCL.so.1, que necesita OpenVINO GenAI (tambien en CPU). Instalala con:\n"
+                      "  sudo apt install ocl-icd-libopencl1     # Debian / Ubuntu\n"
+                      "  sudo dnf install ocl-icd                # Fedora / RHEL")
+endif()
 
 include(FetchContent)
 # OpenSSL: cliente HTTPS propio de `ov-serve pull` / /api/pull (Hugging Face) y hashes de las descargas.

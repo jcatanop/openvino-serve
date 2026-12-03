@@ -14,6 +14,9 @@ La versión se define en un solo lugar: `project(openvino_serve VERSION x.y.z)` 
   que vuelve tras otra petición no recalcula su prompt: 33 s -> 0.4 s con ~1800 tokens).
 
 ### Corregido
+- Compilar en una máquina sin `libOpenCL.so.1` (p. ej. Debian 13 recién instalado) fallaba al enlazar con
+  `undefined reference to clCreateBuffer...`: OpenVINO GenAI depende de ella también en CPU. CMake la comprueba
+  al configurar y dice qué paquete instalar (`ocl-icd-libopencl1` / `ocl-icd`); el README la incluye en los requisitos.
 - Llamadas a herramientas de Qwen3-Coder (`<function=...><parameter=...>`, formato XML): antes se perdían porque se
   leían como JSON de Hermes. Los valores se convierten al tipo que declara el esquema de la herramienta.
 - Mistral v0.3 (`[TOOL_CALLS] [...]`): ahora declara `tools` y sus llamadas se reconocen, también varias seguidas y
