@@ -8,13 +8,19 @@ servidor sin cambios: escucha por defecto en `127.0.0.1:11434`.
 
 ## Inicio rápido
 
+En una máquina nueva (Linux x86_64; requisitos y detalles en «Compilar e instalar»):
+
 ```sh
-# 1. Clonar, compilar e instalar (una vez; requisitos y detalles en «Compilar e instalar»)
-git clone https://github.com/<usuario>/openvino-serve.git && cd openvino-serve
+# 0. Requisitos (Debian / Ubuntu; en Fedora: sudo dnf install gcc-c++ make cmake git curl openssl-devel)
+sudo apt install build-essential cmake git curl libssl-dev
+
+# 1. Clonar, compilar e instalar (una vez)
+git clone https://github.com/jcatanop/openvino-serve.git && cd openvino-serve
 scripts/fetch_openvino_genai.sh && scripts/install.sh     # deja ov-serve en ~/.local/bin
+ov-serve --version                                         # si no lo encuentra: export PATH="$HOME/.local/bin:$PATH"
 
 # 2. Descargar un modelo ya convertido a OpenVINO (de Hugging Face)
-ov-serve pull qwen3:8b
+ov-serve pull qwen3:8b                                     # ~5 GB; para probar rápido: qwen3:1.7b
 
 # 3. Arrancar el servidor (CPU, 127.0.0.1:11434)
 ov-serve
@@ -24,7 +30,10 @@ curl localhost:11434/api/chat -d '{"model":"qwen3:8b","stream":false,"messages":
 ```
 
 No hace falta tener Ollama instalado: `ov-serve` descarga, lista y borra modelos por sí mismo, y el servidor
-habla la API de Ollama con cualquier cliente.
+habla la API de Ollama con cualquier cliente. Si Ollama ya está en marcha en esa máquina, ocupa el puerto 11434:
+arranca ov-serve con `--port 11500` o para Ollama.
+
+¿Ya tenías una versión anterior instalada? Ver «Actualizar una instalación existente».
 
 ## Comandos
 
@@ -278,7 +287,9 @@ Pasos para pasar de un clon del repo a un `ov-serve` funcionando. El repo solo t
 librerías de C++ y los modelos se descargan en los pasos 3, 4 y 6.
 
 **1. Requisitos.** Linux x86_64 con glibc ≥ 2.28, un compilador C++20 reciente (desarrollado con GCC 16 y CMake 4.3),
-CMake ≥ 3.20, git, curl, OpenSSL (para `pull`) y conexión a internet.
+CMake ≥ 3.20, git, curl, OpenSSL (para `pull`) y conexión a internet. Espacio: ~1 GB para el repo compilado más
+lo que ocupen los modelos. Memoria: el modelo (un 7B en int4 ocupa ~4.5 GB) más la caché KV que reserva el
+servidor al cargarlo (`--kv-cache`, 4 GB por defecto); con 8 GB de RAM usa un modelo pequeño y `--kv-cache 1`.
 
 ```sh
 sudo apt install build-essential cmake git curl libssl-dev          # Debian / Ubuntu
@@ -288,7 +299,7 @@ sudo dnf install gcc-c++ make cmake git curl openssl-devel          # Fedora / R
 **2. Clonar el repo.**
 
 ```sh
-git clone https://github.com/<usuario>/openvino-serve.git
+git clone https://github.com/jcatanop/openvino-serve.git
 cd openvino-serve
 ```
 
@@ -313,8 +324,11 @@ cmake --build build -j
 
 ```sh
 ./build/ov-serve --version     # ov-serve 0.6.0 (commit abc1234)
-./build/ov-serve --help
+./build/ov-serve --help        # la versión nueva lista --parallel y --kv-cache
 ```
+
+La versión sigue siendo 0.6.0 hasta que se publique la siguiente: lo que distingue la versión nueva es el commit
+(el mismo que `git log -1 --oneline`) y las opciones `--parallel` y `--kv-cache` en la ayuda.
 
 **6. Descargar un modelo y arrancar.** Los modelos van a `~/.ov-serve/models`, fuera del repo:
 
@@ -322,6 +336,16 @@ cmake --build build -j
 ./build/ov-serve pull qwen3:8b       # o uno más pequeño para probar: qwen3:1.7b
 ./build/ov-serve                     # servidor en 127.0.0.1:11434
 curl localhost:11434/api/chat -d '{"model":"qwen3:8b","stream":false,"messages":[{"role":"user","content":"hola"}]}'
+```
+
+Para comprobar las peticiones simultáneas, lanza varias a la vez desde otra terminal: deberían tardar casi lo
+mismo que una sola, y el log del servidor muestra `continuous batching x4` al cargar el modelo.
+
+```sh
+time (for i in 1 2 3 4; do
+  curl -s localhost:11434/api/generate -o /dev/null \
+    -d '{"model":"qwen3:8b","prompt":"Cuenta hasta 30","stream":false,"options":{"num_predict":64}}' &
+done; wait)
 ```
 
 **7. (Opcional) Instalar** para usar `ov-serve` desde cualquier carpeta, en vez de `./build/ov-serve` (ver abajo).
@@ -351,6 +375,26 @@ scripts/install.sh --uninstall [--prefix /usr/local]
 Reinstalar es actualizar: se borra la versión anterior (binario y librerías) y se muestra la versión de antes y la
 de ahora. Un `ov-serve` en marcha sigue con la versión vieja hasta reiniciarlo. Los modelos no se tocan.
 El binario instalado busca sus librerías en `<prefijo>/lib/ov-serve` (RPATH `$ORIGIN/../lib/ov-serve`).
+
+### Actualizar una instalación existente
+
+En una máquina que ya tiene un clon y un `ov-serve` instalado (p. ej. la v0.6.0 de `main`):
+
+```sh
+cd openvino-serve
+git checkout main
+git pull --ff-only                   # en adelante, este paso y el último equivalen a scripts/install.sh --pull
+scripts/fetch_openvino_genai.sh      # no descarga nada si el paquete que corresponde ya está en third_party/
+scripts/install.sh                   # recompila e instala; muestra la versión de antes y la de ahora
+```
+
+- Reinicia el servidor: uno que ya estaba en marcha sigue con la versión vieja.
+- Los modelos de `~/.ov-serve/models` valen tal cual; no hay que volver a descargarlos.
+- Si el clon se compiló con otro paquete de OpenVINO (por ejemplo, el de Ubuntu 26 en un sistema con glibc más
+  antigua) o CMake se queja de la caché de `build/`, borra `build/` y repite `scripts/install.sh`.
+- Novedades que cambian el uso de memoria: al cargar un modelo IR el servidor reserva la caché KV
+  (`--kv-cache`, 4 GB) y atiende hasta 4 peticiones a la vez (`--parallel`). Con poca RAM, baja la caché con
+  `--kv-cache 1` (ver «Peticiones simultáneas»). El resto de cambios está en `CHANGELOG.md`.
 
 ### Versionado
 
