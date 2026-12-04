@@ -11,13 +11,14 @@ servidor sin cambios: escucha por defecto en `127.0.0.1:11434`.
 En una máquina nueva (Linux x86_64; requisitos y detalles en «Compilar e instalar»):
 
 ```sh
-# 0. Requisitos (Debian / Ubuntu; en Fedora: sudo dnf install gcc-c++ make cmake git curl openssl-devel)
-sudo apt install build-essential cmake git curl libssl-dev
+# 0. Requisitos (Debian / Ubuntu; en Fedora: sudo dnf install gcc-c++ make cmake git curl openssl-devel ocl-icd)
+sudo apt install build-essential cmake git curl libssl-dev ocl-icd-libopencl1
 
 # 1. Clonar, compilar e instalar (una vez)
 git clone https://github.com/jcatanop/openvino-serve.git && cd openvino-serve
 scripts/fetch_openvino_genai.sh && scripts/install.sh     # deja ov-serve en ~/.local/bin
-ov-serve --version                                         # si no lo encuentra: export PATH="$HOME/.local/bin:$PATH"
+ov-serve --version                                         # si install.sh terminó bien pero no lo encuentra:
+                                                           #   export PATH="$HOME/.local/bin:$PATH"
 
 # 2. Descargar un modelo ya convertido a OpenVINO (de Hugging Face)
 ov-serve pull qwen3:8b                                     # ~5 GB; para probar rápido: qwen3:1.7b
@@ -287,13 +288,14 @@ Pasos para pasar de un clon del repo a un `ov-serve` funcionando. El repo solo t
 librerías de C++ y los modelos se descargan en los pasos 3, 4 y 6.
 
 **1. Requisitos.** Linux x86_64 con glibc ≥ 2.28, un compilador C++20 reciente (desarrollado con GCC 16 y CMake 4.3),
-CMake ≥ 3.20, git, curl, OpenSSL (para `pull`) y conexión a internet. Espacio: ~1 GB para el repo compilado más
+CMake ≥ 3.20, git, curl, OpenSSL (para `pull`), el cargador de OpenCL (`libOpenCL.so.1`: OpenVINO GenAI enlaza con
+él aunque solo se use la CPU; no hace falta GPU) y conexión a internet. Espacio: ~1 GB para el repo compilado más
 lo que ocupen los modelos. Memoria: el modelo (un 7B en int4 ocupa ~4.5 GB) más la caché KV que reserva el
 servidor al cargarlo (`--kv-cache`, 4 GB por defecto); con 8 GB de RAM usa un modelo pequeño y `--kv-cache 1`.
 
 ```sh
-sudo apt install build-essential cmake git curl libssl-dev          # Debian / Ubuntu
-sudo dnf install gcc-c++ make cmake git curl openssl-devel          # Fedora / RHEL
+sudo apt install build-essential cmake git curl libssl-dev ocl-icd-libopencl1   # Debian / Ubuntu
+sudo dnf install gcc-c++ make cmake git curl openssl-devel ocl-icd               # Fedora / RHEL
 ```
 
 **2. Clonar el repo.**
@@ -355,6 +357,9 @@ Problemas frecuentes:
 - `No se encuentra OpenVINO GenAI en ...`: falta el paso 3 (o falló la descarga). Con el paquete en otro sitio:
   `cmake -S . -B build -DOV_GENAI_ROOT=/ruta/al/paquete`.
 - `Could NOT find OpenSSL`: falta `libssl-dev` (`openssl-devel` en Fedora).
+- `Falta libOpenCL.so.1` al configurar, o al enlazar `libOpenCL.so.1 ... not found` y `undefined reference to
+  clCreateBuffer...`: falta `ocl-icd-libopencl1` (`ocl-icd` en Fedora). Instálalo y repite `scripts/install.sh`
+  (o el paso 4). Si `install.sh` falla al compilar no instala nada: por eso después no se encuentra `ov-serve`.
 - Errores de `GLIBC_2.xx not found` al arrancar: el paquete de OpenVINO es para un sistema más nuevo. Borra
   `third_party/openvino_genai*` y repite el paso 3 indicando otro paquete (p. ej. `ubuntu22`).
 - Puerto 11434 ocupado (por ejemplo, por Ollama): `./build/ov-serve --port 11500`.
